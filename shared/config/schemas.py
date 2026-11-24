@@ -112,6 +112,10 @@ class IngestionConfig(BaseModel):
     )
     fingerprint_ttl_seconds: int = 3600
     max_delivery_attempts: int = 3
+    pending_reclaim_idle_ms: int = 30000
+    max_alerts_per_batch: int = 100
+    max_payload_bytes: int = 262144
+    ingest_rate_limit_per_minute: int = 120
     allowed_namespaces: List[str] = Field(default_factory=list)
 
 

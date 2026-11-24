@@ -25,6 +25,7 @@ from shared.audit.tracker import (
 )
 from shared.config.loader import get_config
 from shared.sag.halt import check_global_halt
+from shared.streams import reclaim_stale_messages
 
 logging.basicConfig(
     level=logging.INFO,
@@ -289,6 +290,21 @@ class Phase1WorkerService:
                 paused, _reason, _unavail, _details = await check_global_halt(self.redis)
                 if paused:
                     await asyncio.sleep(2.0)
+                    continue
+
+                # Reclaim any stale pending job before reading new stream entries
+                reclaimed = await asyncio.to_thread(
+                    reclaim_stale_messages,
+                    self.redis,
+                    STREAM_NAME,
+                    CONSUMER_GROUP,
+                    CONSUMER_NAME,
+                    60000,
+                    1,
+                )
+                if reclaimed:
+                    for msg_id, data in reclaimed:
+                        await self.process_job(msg_id, data)
                     continue
 
                 # Read from Redis stream offloaded from event loop

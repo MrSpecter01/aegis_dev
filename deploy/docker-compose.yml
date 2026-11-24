@@ -252,7 +252,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8080/v1/health || exit 1"]
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/v1/ready || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5

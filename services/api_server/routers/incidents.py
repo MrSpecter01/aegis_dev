@@ -2,6 +2,7 @@ import asyncio
 from datetime import datetime, timezone
 import json
 import logging
+import time
 from typing import Dict, Any, Optional
 from fastapi import APIRouter, Request, HTTPException
 from pydantic import BaseModel, ValidationError
@@ -138,21 +139,80 @@ def _resolve_allowed_namespaces(request: Request) -> Optional[list[str]]:
     return None
 
 
+def _resolve_ingestion_limits(request: Request) -> tuple[int, int, int]:
+    """Return (max_payload_bytes, max_alerts_per_batch, ingest_rate_limit_per_minute)."""
+    cfg = getattr(request.app.state, "config", None)
+    sys_cfg = getattr(cfg, "system", cfg) if cfg is not None else None
+    ing_cfg = getattr(sys_cfg, "ingestion", None) if sys_cfg is not None else None
+
+    def _int_opt(attr: str, default: int) -> int:
+        val = getattr(ing_cfg, attr, None) if ing_cfg is not None else None
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+        return default
+
+    return (
+        _int_opt("max_payload_bytes", 262144),
+        _int_opt("max_alerts_per_batch", 100),
+        _int_opt("ingest_rate_limit_per_minute", 120),
+    )
+
+
 @router.post("/alerts/ingest")
 async def ingest_alert(request: Request, payload: Dict[str, Any]):
+    max_payload_bytes, max_batch, rate_limit_per_min = _resolve_ingestion_limits(request)
+    raw_body = await request.body()
+    if len(raw_body) > max_payload_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Payload size {len(raw_body)} bytes exceeds maximum allowed {max_payload_bytes} bytes",
+        )
+
     alerts = payload.get("alerts", [])
-    if not alerts:
+    if not isinstance(alerts, list) or not alerts:
         raise HTTPException(status_code=400, detail="No alerts in payload")
+    if len(alerts) > max_batch:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Alert batch size {len(alerts)} exceeds maximum allowed {max_batch}",
+        )
 
     validated_alerts: list[tuple[Dict[str, Any], Alert]] = []
     try:
         for a in alerts:
-            validated_alerts.append((a, Alert.model_validate(a)))
+            parsed_alert = Alert.model_validate(a)
+            for field_name, field_val in (
+                ("alertname", parsed_alert.alertname),
+                ("service", parsed_alert.service),
+                ("namespace", parsed_alert.namespace),
+            ):
+                if len(field_val) > 256:
+                    raise ValueError(f"Field '{field_name}' exceeds maximum length of 256 characters")
+            validated_alerts.append((a, parsed_alert))
     except (ValidationError, Exception) as exc:
         raise HTTPException(status_code=400, detail=f"Invalid alert: {exc}")
 
     redis_client = getattr(request.app.state, "redis", None)
     principal = getattr(request.state, "principal", None)
+
+    if redis_client is not None and hasattr(redis_client, "incr"):
+        identity = (principal.key_id or principal.id) if principal is not None else "anonymous"
+        bucket = f"ratelimit:ingest:{identity}:{int(time.time() // 60)}"
+        try:
+            count = await asyncio.to_thread(redis_client.incr, bucket)
+            if isinstance(count, int):
+                if count == 1 and hasattr(redis_client, "expire"):
+                    await asyncio.to_thread(redis_client.expire, bucket, 60)
+                if count > rate_limit_per_min:
+                    raise HTTPException(
+                        status_code=429,
+                        detail=f"Alert ingestion rate limit exceeded ({rate_limit_per_min}/min)",
+                    )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("Ingestion rate limit check skipped due to Redis error: %s", exc)
+
     allowed_ns = _resolve_allowed_namespaces(request)
 
     kept_raw: list[Dict[str, Any]] = []
@@ -199,6 +259,14 @@ async def ingest_alert(request: Request, payload: Dict[str, Any]):
             stream_fields["ingested_key_id"] = principal.key_id
 
     msg_id = await asyncio.to_thread(redis_client.xadd, "stream:alert:raw", stream_fields)
+    if hasattr(redis_client, "xlen"):
+        try:
+            depth = await asyncio.to_thread(redis_client.xlen, "stream:alert:raw")
+            if isinstance(depth, int):
+                from services.api_server.routers.system import aegis_alert_stream_depth
+                aegis_alert_stream_depth.set(depth)
+        except Exception:
+            pass
     stream_id = msg_id if isinstance(msg_id, str) else msg_id.decode() if hasattr(msg_id, "decode") else str(msg_id)
     resp_body: Dict[str, Any] = {"status": "queued", "stream_id": stream_id}
     if dropped_alerts:

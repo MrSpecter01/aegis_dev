@@ -1,9 +1,10 @@
 import asyncio
 import json
 import logging
-from typing import Optional, Any
+from typing import Optional, Any, Dict
 
 from shared.config.schemas import SystemConfig
+from shared.streams import reclaim_stale_messages
 from services.api_server.ingestion.correlator import AlertCorrelator
 from services.api_server.topology.store import TopologyStore
 
@@ -109,6 +110,36 @@ async def run_alert_consumer(
         allowed_namespaces=allowed_ns,
     )
 
+    async def _handle_message(msg_id: Any, data: Dict[Any, Any]) -> None:
+        raw_payload = data.get("payload") or data.get(b"payload")
+        ingest_meta = _extract_ingest_meta(data)
+        msg_id_str = msg_id.decode("utf-8", errors="replace") if isinstance(msg_id, (bytes, bytearray)) else str(msg_id)
+        try:
+            parsed = _parse_payload(raw_payload)
+            if parsed is None:
+                raise ValueError("unparseable payload")
+            if ingest_meta is not None:
+                await correlator.process(parsed, ingest_meta=ingest_meta, event_id=msg_id_str)
+            else:
+                await correlator.process(parsed, event_id=msg_id_str)
+            if hasattr(redis_client, "xack"):
+                await asyncio.to_thread(redis_client.xack, stream_key, group_name, msg_id)
+        except Exception as e:
+            attempts = _delivery_count(redis_client, stream_key, group_name, msg_id)
+            logger.error("alert %s failed (attempt %d): %s", msg_id, attempts, e, exc_info=True)
+            max_attempts = getattr(config.ingestion, "max_delivery_attempts", 3)
+            if attempts >= max_attempts:
+                if hasattr(redis_client, "xadd"):
+                    await asyncio.to_thread(
+                        redis_client.xadd,
+                        "stream:alert:dead",
+                        {"payload": str(raw_payload), "error": str(e)},
+                    )
+                if hasattr(redis_client, "xack"):
+                    await asyncio.to_thread(redis_client.xack, stream_key, group_name, msg_id)
+
+    reclaim_idle_ms = getattr(config.ingestion, "pending_reclaim_idle_ms", 30000)
+
     while True:
         try:
             if not hasattr(redis_client, "xreadgroup"):
@@ -116,6 +147,18 @@ async def run_alert_consumer(
                     break
                 await asyncio.sleep(0.5)
                 continue
+
+            reclaimed = await asyncio.to_thread(
+                reclaim_stale_messages,
+                redis_client,
+                stream_key,
+                group_name,
+                consumer_name,
+                reclaim_idle_ms,
+                10,
+            )
+            for msg_id, data in reclaimed:
+                await _handle_message(msg_id, data)
 
             streams = await asyncio.to_thread(
                 redis_client.xreadgroup,
@@ -132,33 +175,9 @@ async def run_alert_consumer(
                 await asyncio.sleep(0.05)
                 continue
 
-            for stream_name, messages in streams:
+            for _stream_name, messages in streams:
                 for msg_id, data in messages:
-                    raw_payload = data.get("payload") or data.get(b"payload")
-                    ingest_meta = _extract_ingest_meta(data)
-                    try:
-                        parsed = _parse_payload(raw_payload)
-                        if parsed is None:
-                            raise ValueError("unparseable payload")
-                        if ingest_meta is not None:
-                            await correlator.process(parsed, ingest_meta=ingest_meta)
-                        else:
-                            await correlator.process(parsed)
-                        if hasattr(redis_client, "xack"):
-                            await asyncio.to_thread(redis_client.xack, stream_key, group_name, msg_id)
-                    except Exception as e:
-                        attempts = _delivery_count(redis_client, stream_key, group_name, msg_id)
-                        logger.error("alert %s failed (attempt %d): %s", msg_id, attempts, e, exc_info=True)
-                        max_attempts = getattr(config.ingestion, "max_delivery_attempts", 3)
-                        if attempts >= max_attempts:
-                            if hasattr(redis_client, "xadd"):
-                                await asyncio.to_thread(
-                                    redis_client.xadd,
-                                    "stream:alert:dead",
-                                    {"payload": str(raw_payload), "error": str(e)},
-                                )
-                            if hasattr(redis_client, "xack"):
-                                await asyncio.to_thread(redis_client.xack, stream_key, group_name, msg_id)
+                    await _handle_message(msg_id, data)
 
             if run_once:
                 break

@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 from typing import Dict, List, Optional, Any, Set, Tuple
+import uuid
 
 from shared.config.schemas import IngestionConfig
 from shared.models.alerts import Alert, AlertGroup
@@ -90,6 +91,42 @@ class AlertCorrelator:
     def save_alert_group(self, incident_id: str, group: AlertGroup) -> None:
         """Persist AlertGroup for an incident to Redis."""
         self.redis.set(f"incident:{incident_id}:alert_group", group.model_dump_json())
+
+    def _persist_correlation_keys(
+        self,
+        incident_id: str,
+        group: AlertGroup,
+        fingerprint: str,
+        ns_key: str,
+        idem_key: Optional[str] = None,
+    ) -> None:
+        """Atomically persist related correlation keys when backed by real Redis."""
+        group_key = f"incident:{incident_id}:alert_group"
+        group_json = group.model_dump_json()
+        fp_key = f"incident:fingerprints:{fingerprint}"
+
+        if getattr(self.redis, "connection_pool", None) is not None:
+            with self.redis.pipeline(transaction=True) as pipe:
+                pipe.set(group_key, group_json)
+                pipe.set(fp_key, incident_id)
+                pipe.expire(fp_key, self.config.fingerprint_ttl_seconds)
+                pipe.sadd(ns_key, incident_id)
+                pipe.expire(ns_key, self.config.correlation_window_seconds * 2)
+                if idem_key:
+                    pipe.set(idem_key, incident_id)
+                    pipe.expire(idem_key, self.config.fingerprint_ttl_seconds)
+                pipe.execute()
+            return
+
+        self.redis.set(group_key, group_json)
+        self.redis.set(fp_key, incident_id)
+        self.redis.expire(fp_key, self.config.fingerprint_ttl_seconds)
+        self.redis.sadd(ns_key, incident_id)
+        self.redis.expire(ns_key, self.config.correlation_window_seconds * 2)
+        if idem_key:
+            self.redis.set(idem_key, incident_id)
+            if hasattr(self.redis, "expire"):
+                self.redis.expire(idem_key, self.config.fingerprint_ttl_seconds)
 
     def _collect_open_namespace_incidents(self, namespace: str, ns_key: str) -> Set[str]:
         """Load active candidate IDs and recover any open incidents in Redis missing from active:namespace."""
@@ -222,11 +259,20 @@ class AlertCorrelator:
         self,
         raw_payload: Dict[str, Any],
         ingest_meta: Optional[Dict[str, Any]] = None,
+        event_id: Optional[str] = None,
     ) -> Optional[str]:
         """
         Process a raw Alertmanager webhook payload.
         Returns incident_id if processed/merged, or None if suppressed due to flapping.
         """
+        idem_key = f"alert:idempotency:{event_id}" if event_id else None
+        if idem_key:
+            cached_inc = self.redis.get(idem_key)
+            if cached_inc:
+                if isinstance(cached_inc, (bytes, bytearray)):
+                    cached_inc = cached_inc.decode("utf-8")
+                return str(cached_inc)
+
         alerts_data = raw_payload.get("alerts", [])
         if not alerts_data:
             logger.warning("Received empty alerts payload")
@@ -235,7 +281,8 @@ class AlertCorrelator:
         parsed_alerts = [Alert.model_validate(a) for a in alerts_data]
         firing_alerts = [a for a in parsed_alerts if str(a.status).lower() != "resolved"]
         if not firing_alerts:
-            # Never create a new incident from resolved-only Alertmanager webhooks.
+            # Never create a new incident from resolved-only Alertmanager webhooks,
+            # but record the recovery signal on any matching open incident.
             for resolved_alert in parsed_alerts:
                 fp = self._compute_fingerprint(resolved_alert)
                 existing_inc_id = self.redis.get(f"incident:fingerprints:{fp}")
@@ -249,6 +296,43 @@ class AlertCorrelator:
                             fp,
                             existing_inc_id,
                         )
+                        try:
+                            from shared.ledger import append_ledger_entry_async
+                            from shared.models.enums import IncidentState
+                            from shared.models.ledger import LedgerEntry
+                            try:
+                                curr_state = IncidentState(str(inc.get("state") or "MONITORING"))
+                            except ValueError:
+                                curr_state = IncidentState.MONITORING
+                            entry = LedgerEntry(
+                                entry_id=f"led-res-{uuid.uuid4().hex[:8]}",
+                                incident_id=existing_inc_id,
+                                state=curr_state,
+                                event_type="alert_resolved_signal",
+                                source="correlator",
+                                details={
+                                    "fingerprint": fp,
+                                    "alertname": resolved_alert.alertname,
+                                    "service": resolved_alert.service,
+                                    "namespace": resolved_alert.namespace,
+                                },
+                            )
+                            await append_ledger_entry_async(self.redis, existing_inc_id, entry)
+                            if hasattr(self.redis, "rpush"):
+                                sig_payload = json.dumps({
+                                    "fingerprint": fp,
+                                    "alertname": resolved_alert.alertname,
+                                    "service": resolved_alert.service,
+                                    "namespace": resolved_alert.namespace,
+                                    "received_at": datetime.now(timezone.utc).isoformat(),
+                                })
+                                self.redis.rpush(f"incident:{existing_inc_id}:resolved_signals", sig_payload)
+                        except Exception as exc:
+                            logger.warning("Failed recording resolved signal for %s: %s", existing_inc_id, exc)
+                        if idem_key:
+                            self.redis.set(idem_key, existing_inc_id)
+                            if hasattr(self.redis, "expire"):
+                                self.redis.expire(idem_key, self.config.fingerprint_ttl_seconds)
                         return existing_inc_id
             logger.info("Ignoring resolved-only alert payload with no open incident")
             return None
@@ -313,6 +397,10 @@ class AlertCorrelator:
                     grp.fingerprints.append(fingerprint)
                 self.save_alert_group(existing_inc_id, grp)
                 self.redis.expire(f"incident:fingerprints:{fingerprint}", self.config.fingerprint_ttl_seconds)
+                if idem_key:
+                    self.redis.set(idem_key, existing_inc_id)
+                    if hasattr(self.redis, "expire"):
+                        self.redis.expire(idem_key, self.config.fingerprint_ttl_seconds)
                 logger.info(f"Deduplicated alert {fingerprint} into existing incident {existing_inc_id}")
                 return existing_inc_id
 
@@ -417,10 +505,13 @@ class AlertCorrelator:
                 if sev_order.get(severity.value, 3) < sev_order.get(matched_group.severity.value, 3):
                     matched_group.severity = severity
 
-                self.save_alert_group(matched_incident_id, matched_group)
-                self.redis.set(f"incident:fingerprints:{fingerprint}", matched_incident_id)
-                self.redis.expire(f"incident:fingerprints:{fingerprint}", self.config.fingerprint_ttl_seconds)
-                self.redis.expire(ns_key, self.config.correlation_window_seconds * 2)
+                self._persist_correlation_keys(
+                    matched_incident_id,
+                    matched_group,
+                    fingerprint,
+                    ns_key,
+                    idem_key=idem_key,
+                )
 
                 if mutation_delta_msg:
                     self.redis.set(f"incident:{matched_incident_id}:mutation_delta", mutation_delta_msg)
@@ -486,13 +577,13 @@ class AlertCorrelator:
         )
 
         create_incident(self.redis, incident_id, alert_group)
-        self.save_alert_group(incident_id, alert_group)
-
-        # Index fingerprint and active namespace
-        self.redis.set(f"incident:fingerprints:{fingerprint}", incident_id)
-        self.redis.expire(f"incident:fingerprints:{fingerprint}", self.config.fingerprint_ttl_seconds)
-        self.redis.sadd(ns_key, incident_id)
-        self.redis.expire(ns_key, self.config.correlation_window_seconds * 2)
+        self._persist_correlation_keys(
+            incident_id,
+            alert_group,
+            fingerprint,
+            ns_key,
+            idem_key=idem_key,
+        )
 
         # Drive state machine transitions: NEW -> GROUPING -> TRIAGE
         machine = load_machine(incident_id, self.redis)

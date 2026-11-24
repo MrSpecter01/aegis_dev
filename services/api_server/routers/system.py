@@ -4,7 +4,7 @@ import json
 import logging
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel
 
@@ -32,6 +32,11 @@ aegis_api_request_duration_seconds = Histogram(
     'API request latency'
 )
 
+aegis_alert_stream_depth = Gauge(
+    'aegis_alert_stream_depth',
+    'Current length of raw alert ingestion stream'
+)
+
 @router.get("/health")
 async def health(request: Request):
     redis_client = getattr(request.app.state, "redis", None)
@@ -45,6 +50,19 @@ async def health(request: Request):
             logging.getLogger(__name__).warning("Redis health check ping failed: %s", exc)
             
     return {"status": "ok", "redis": redis_status}
+
+
+@router.get("/ready")
+async def readiness(request: Request):
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client:
+        try:
+            ok = await asyncio.to_thread(redis_client.ping)
+            if ok:
+                return {"status": "ready", "redis": "ok"}
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Redis readiness ping failed: %s", exc)
+    return JSONResponse({"status": "not_ready", "redis": "error"}, status_code=503)
 
 class SystemPauseRequest(BaseModel):
     reason: str

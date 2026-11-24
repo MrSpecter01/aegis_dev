@@ -92,7 +92,7 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if request.method == "OPTIONS":
             return await call_next(request)
-        if request.url.path in ["/v1/health", "/v1/metrics"]:
+        if request.url.path in ["/v1/health", "/v1/ready", "/v1/metrics"]:
             return await call_next(request)
 
         registry = self._get_registry(request)
