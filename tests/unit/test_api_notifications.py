@@ -137,15 +137,15 @@ def test_approve_endpoint_deny_overrides_approved(mocker):
         assert resp.status_code == 200
         assert resp.json()["status"] == "denied"
 
-    # Action record in store must now be 'denied'
+    # Action record in store must now be 'denied' (decided_by bound from authenticated identity)
     raw = fake_redis.get(f"incident:{incident_id}:action:act-dw-01")
     record = json.loads(raw)
     assert record["status"] == "denied"
-    assert record["decided_by"] == "lead_sre"
+    assert record["decided_by"] == "admin"
 
 
 def test_approve_endpoint_denied_can_be_approved_later(mocker):
-    """Action once denied can be approved later, and late denial returns to denied."""
+    """Deny wins permanently: once denied, subsequent approval attempts are rejected with 409."""
     fake_redis = CorrelatorFakeRedis()
     mocker.patch("redis.from_url", return_value=fake_redis)
 
@@ -163,7 +163,7 @@ def test_approve_endpoint_denied_can_be_approved_later(mocker):
     headers = {"X-API-Key": app.state.config.system.system.api_key}
     with TestClient(app) as client:
         client.headers.update(headers)
-        # 1. Action once denied can be approved later -> 200
+        # 1. Denied action cannot be overridden by a later approval -> 409 Conflict
         resp = client.post(
             f"/v1/incidents/{incident_id}/approve",
             json={
@@ -173,14 +173,13 @@ def test_approve_endpoint_denied_can_be_approved_later(mocker):
                 "channel": "telegram",
             },
         )
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "approved"
+        assert resp.status_code == 409
 
-        # Verify action record is now approved
+        # Verify action record remains denied
         raw = fake_redis.get(f"incident:{incident_id}:action:act-df-01")
-        assert json.loads(raw)["status"] == "approved"
+        assert json.loads(raw)["status"] == "denied"
 
-        # 2. Deny after approval -> MUST succeed, record becomes denied
+        # 2. Repeated deny on already-denied action also returns 409 Conflict and keeps 'denied'
         resp2 = client.post(
             f"/v1/incidents/{incident_id}/approve",
             json={
@@ -191,8 +190,8 @@ def test_approve_endpoint_denied_can_be_approved_later(mocker):
                 "reason": "Late denial after review",
             },
         )
-        assert resp2.status_code == 200
-        assert resp2.json()["status"] == "denied"
+        assert resp2.status_code == 409
+        assert json.loads(fake_redis.get(f"incident:{incident_id}:action:act-df-01"))["status"] == "denied"
 
         # Current state of action must be in denied
         raw2 = fake_redis.get(f"incident:{incident_id}:action:act-df-01")

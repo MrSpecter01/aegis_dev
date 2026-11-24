@@ -9,6 +9,7 @@ description = "Aegis — AI-Powered SRE Incident Response System"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    # Core API, schemas, state, and CLI
     "pydantic>=2.7.0",
     "pydantic-settings>=2.2.0",
     "pyyaml>=6.0.1",
@@ -17,6 +18,9 @@ dependencies = [
     "fastapi>=0.110.0",
     "uvicorn[standard]>=0.29.0",
     "httpx>=0.27.0",
+    "prometheus-client>=0.20.0",
+    "typer>=0.12.0",
+    # Agent orchestration and optional LLM providers
     "langchain>=0.2.0",
     "langchain-core>=0.2.0",
     "langchain-community>=0.2.0",
@@ -25,10 +29,9 @@ dependencies = [
     "langchain-google-genai>=1.0.0",
     "langgraph>=0.1.0",
     "crewai>=0.30.0",
+    # MCP tooling and optional operator notification channels
     "mcp>=0.1.0",
-    "python-telegram-bot>=21.0",
-    "prometheus-client>=0.20.0",
-    "typer>=0.12.0"
+    "python-telegram-bot>=21.0"
 ]
 
 [project.scripts]
@@ -54,5 +57,13 @@ filterwarnings = [
     "ignore::DeprecationWarning:crewai.*",
     "ignore::DeprecationWarning:langchain.*",
 ]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]
 
 

@@ -102,6 +102,14 @@ Aegis runs entirely inside Docker containers—**you do not need Python, `pip`/`
 
 > **Hardware Acceleration Note:** Host-installed **Ollama** auto-detects and uses your GPU by default, whereas the containerized `--profile ollama` service in `deploy/docker-compose.yml` defaults to **CPU** unless NVIDIA/GPU passthrough (`deploy.resources.reservations.devices`) is added. **Qdrant** runs on CPU.
 
+#### Deployment Profiles & Optional Integrations
+
+| Profile / Flag | Included Services | Optional Integrations |
+|---|---|---|
+| `core` *(default)* | `aegis-api`, `aegis-mcp`, workers, `aegis-redis`, `aegis-qdrant`, `aegis-ui`, Grafana | Configure Telegram HITL (`TELEGRAM_BOT_TOKEN`), ArgoCD, or GitHub tokens only if enabled |
+| `monitoring` (`COMPOSE_PROFILES=monitoring`) | Core + Prometheus, Alertmanager, Loki, Tempo | External cluster telemetry URLs can replace bundled monitoring in production |
+| `ollama` (`COMPOSE_PROFILES=monitoring,ollama`) | Core + monitoring + containerized Ollama | Omit if using host Ollama, Google Gemini, or OpenAI providers |
+
 ### 3. API Keys & Access Tokens
 - **LLM API Keys:** An active API key for your configured model provider (e.g., `GOOGLE_API_KEY` or OpenAI API key) or a reachable Ollama server.
   - *Token Budget Note:* A single end-to-end incident investigation and remediation run typically consumes **~27K–32K tokens** across all participating agents.
@@ -162,6 +170,9 @@ The repository ships with **pre-seeded sample assets**—including sample SRE ru
 
    docker exec aegis-api aegis verify
    # Expected: Redis, Qdrant, Ollama/LLM, and MCP servers report reachable/OK
+
+   python scripts/smoke_quickstart.py --api-key <AEGIS_API_KEY>
+   # Expected: /v1/health, /v1/ready, /v1/system/status return 200 and sample alert queues
    ```
 
 2. **Open the Operator Interfaces:**

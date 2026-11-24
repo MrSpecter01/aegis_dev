@@ -40,7 +40,7 @@ def mock_approved_redis():
                     "parameters": {
                         "flag_name": "cartFailure",
                         "enabled": False,
-                        "environment": "otel-demo",
+                        "environment": "production",
                     },
                 }
             ]
@@ -118,7 +118,7 @@ async def test_toggle_flag_valid_approved(mock_approved_redis):
         res = await toggle_feature_flag(
             flag_name="cartFailure",
             enabled=False,
-            environment="otel-demo",
+            environment="production",
             incident_id="inc-1",
             action_id="act-flag-01",
             redis_client=mock_approved_redis,
@@ -130,7 +130,7 @@ async def test_toggle_flag_valid_approved(mock_approved_redis):
     assert res["enabled"] is False
     assert res["previous_variant"] == "100%"
     assert res["variant"] == "off"
-    assert res["environment"] == "otel-demo"
+    assert res["environment"] == "production"
     assert len(written_payloads) == 1
     assert written_payloads[0]["data"]["flags"]["cartFailure"]["defaultVariant"] == "off"
 
@@ -213,7 +213,7 @@ async def test_toggle_flag_unconfigured_url_fails_closed(mock_approved_redis, mo
     res = await toggle_feature_flag(
         flag_name="cartFailure",
         enabled=False,
-        environment="otel-demo",
+        environment="production",
         incident_id="inc-1",
         action_id="act-flag-01",
         redis_client=mock_approved_redis,

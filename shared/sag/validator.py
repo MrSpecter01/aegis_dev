@@ -8,7 +8,13 @@ import uuid
 from shared.config.loader import ConfigManager
 
 INJECTION_PATTERNS = re.compile(
-    r"(\b(?:ignore|forget)\s+(?:all\s+|previous\s+|prior\s+|above\s+|system\s+|instructions|rules|prompts)|system:|<|>|;|&&|\|\||`|\$\(|__import__)",
+    r"("
+    r"\b(?:ignore|forget)\s+(?:all\s+|previous\s+|prior\s+|above\s+|system\s+|instructions|rules|prompts)"
+    r"|\bsystem\s*:"
+    r"|<\s*/?\s*(?:script|iframe|object|embed|svg|img|style|link|meta)\b"
+    r"|;\s*(?:rm|sh|bash|zsh|cmd|powershell|curl|wget|nc|ncat|python|python3|perl|ruby|chmod|chown|kill|sudo|cat|echo|env|export|eval|exec|id|whoami|uname)\b"
+    r"|&&|\|\||`|\$\(|__import__"
+    r")",
     re.IGNORECASE,
 )
 
@@ -38,7 +44,12 @@ def normalize_k8s_memory_quantity(val: str) -> str:
 
 
 def check_injection(params: Dict[str, Any]) -> None:
-    """Recursively scan parameter values for injection and escape patterns."""
+    """Defense-in-depth scan for prompt-injection and shell/HTML escape patterns.
+
+    Strict typed schemas, allowlists, and bounds validators (`validate_k8s_name`,
+    `validate_replicas`, `validate_resource_limits`, `validate_feature_flag_name`,
+    `validate_environment`, `validate_incident_scope`) form the primary safety boundary.
+    """
     def _scan(key: str, val: Any) -> None:
         if isinstance(val, str):
             if INJECTION_PATTERNS.search(val):

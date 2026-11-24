@@ -153,10 +153,10 @@ def test_resolve_mcp_client_for_tool():
     assert isinstance(k8s_client, MCPClient)
     assert "9004" in k8s_client.server_url
 
-    # toggle_feature_flag is configured on featureflags server
+    # toggle_feature_flag is configured on featureflags server (unified aegis-mcp:9000)
     ff_client = resolve_mcp_client_for_tool("toggle_feature_flag")
     assert isinstance(ff_client, MCPClient)
-    assert "9007" in ff_client.server_url
+    assert "9000" in ff_client.server_url
 
     # Unknown tool raises KeyError
     with pytest.raises(KeyError, match="No MCP server found"):

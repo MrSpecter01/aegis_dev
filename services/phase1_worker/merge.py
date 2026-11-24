@@ -54,12 +54,12 @@ def score_evidence_corroboration(
         agent_tokens[f.agent_role] = tokens
 
     scored_items: List[tuple[int, int, AgentRole, EvidenceItem]] = []
-    seen_ev_keys: Set[tuple[str, str]] = set()
+    seen_ev_keys: Set[tuple[str, str, str]] = set()
     idx = 0
 
     for f in findings:
         for ev in f.evidence:
-            ev_key = (ev.source_tool, ev.query_or_cmd)
+            ev_key = (ev.source_tool, ev.query_or_cmd, ev.raw_output)
             if ev_key in seen_ev_keys:
                 continue
             seen_ev_keys.add(ev_key)
