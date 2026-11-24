@@ -9,6 +9,7 @@ from prometheus_client import Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel
 
 from shared.audit.tracker import list_interactions
+from shared.sag.halt import check_global_halt
 from services.api_server.auth_context import resolve_request_actor
 
 router = APIRouter()
@@ -37,7 +38,8 @@ async def health(request: Request):
     redis_status = "error"
     if redis_client:
         try:
-            if redis_client.ping():
+            ok = await asyncio.to_thread(redis_client.ping)
+            if ok:
                 redis_status = "ok"
         except Exception as exc:
             logging.getLogger(__name__).warning("Redis health check ping failed: %s", exc)
@@ -82,24 +84,16 @@ async def get_audit_interactions(
 @router.get("/system/status")
 async def get_system_status(request: Request):
     redis_client = getattr(request.app.state, "redis", None)
-    paused = False
-    details = {}
-    if redis_client:
-        raw = redis_client.get("system:status:paused")
-        if raw:
-            if isinstance(raw, (bytes, bytearray)):
-                raw = raw.decode("utf-8")
-            try:
-                details = json.loads(raw)
-                paused = bool(details.get("paused", False))
-            except Exception:
-                paused = False
-    return {
-        "status": "paused" if paused else "operational",
+    paused, reason, unavailable, details = await check_global_halt(redis_client)
+    resp = {
+        "status": "unavailable" if unavailable else ("paused" if paused else "operational"),
         "paused": paused,
         "details": details,
         "server_time": datetime.now(timezone.utc).isoformat(),
     }
+    if unavailable:
+        resp["reason"] = reason
+    return resp
 
 @router.post("/system/pause")
 async def pause_system(req: SystemPauseRequest, request: Request):
@@ -113,7 +107,7 @@ async def pause_system(req: SystemPauseRequest, request: Request):
         "paused_at": datetime.now(timezone.utc).isoformat(),
     }
     if redis_client:
-        redis_client.set("system:status:paused", json.dumps(payload))
+        await asyncio.to_thread(redis_client.set, "system:status:paused", json.dumps(payload))
     return {"status": "paused", **payload}
 
 @router.post("/system/resume")
@@ -127,7 +121,7 @@ async def resume_system(req: SystemResumeRequest, request: Request):
         "resumed_at": datetime.now(timezone.utc).isoformat(),
     }
     if redis_client:
-        redis_client.set("system:status:paused", json.dumps(payload))
+        await asyncio.to_thread(redis_client.set, "system:status:paused", json.dumps(payload))
     return {"status": "operational", **payload}
 
 @router.post("/system/demo-incident")
@@ -136,7 +130,7 @@ async def seed_demo_incident(request: Request):
     from datetime import timedelta
     from shared.models.enums import IncidentState
     from shared.models.ledger import LedgerEntry
-    from shared.ledger.writer import append_ledger_entry
+    from shared.ledger.writer import append_ledger_entry_async
 
     redis_client = getattr(request.app.state, "redis", None)
     today = datetime.now(timezone.utc).strftime("%Y%m%d")
@@ -229,7 +223,7 @@ async def seed_demo_incident(request: Request):
         redis_client.set(f"incident:{inc_id}:action:act-demo-001", json.dumps(action_record))
 
         # Add initial ledger audit trail
-        append_ledger_entry(
+        await append_ledger_entry_async(
             redis_client,
             inc_id,
             LedgerEntry(
@@ -242,7 +236,7 @@ async def seed_demo_incident(request: Request):
                 details={"alert": "PodMemoryHigh", "severity": "P1"},
             ),
         )
-        append_ledger_entry(
+        await append_ledger_entry_async(
             redis_client,
             inc_id,
             LedgerEntry(
@@ -255,7 +249,7 @@ async def seed_demo_incident(request: Request):
                 details={"agents": ["infrastructure", "logs_traces", "change_config"]},
             ),
         )
-        append_ledger_entry(
+        await append_ledger_entry_async(
             redis_client,
             inc_id,
             LedgerEntry(

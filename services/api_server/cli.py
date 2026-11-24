@@ -415,8 +415,10 @@ def verify():
     # 2. Qdrant Vector DB Check
     qdrant_url = cfg.system.qdrant.url.rstrip("/")
     try:
+        from shared.auth.registry import get_qdrant_auth_headers
+        q_headers = get_qdrant_auth_headers(getattr(cfg.system.qdrant, "api_key", None))
         t0 = time.perf_counter()
-        with httpx.Client(timeout=4.0) as client:
+        with httpx.Client(timeout=4.0, headers=q_headers) as client:
             resp = client.get(f"{qdrant_url}/collections")
             latency = (time.perf_counter() - t0) * 1000
             if resp.status_code == 200:

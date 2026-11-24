@@ -21,6 +21,7 @@ from shared.audit.tracker import (
     set_audit_redis_client,
 )
 from shared.config.loader import get_config
+from shared.sag.halt import check_global_halt
 
 logging.basicConfig(
     level=logging.INFO,
@@ -42,7 +43,7 @@ class Phase3WorkerService:
         graph: Optional[Any] = None,
     ):
         self.config = get_config()
-        redis_url = os.getenv("REDIS_URL") or self.config.system.redis.url
+        redis_url = self.config.system.redis.url
         self.redis = redis_client or redis.from_url(redis_url, decode_responses=True)
         set_audit_redis_client(self.redis)
         from langgraph.checkpoint.memory import MemorySaver
@@ -105,16 +106,11 @@ class Phase3WorkerService:
 
         while self.running:
             try:
-                # Check system emergency brake offloaded from event loop
-                raw_pause = await asyncio.to_thread(self.redis.get, "system:status:paused")
-                if raw_pause:
-                    try:
-                        pdata = json.loads(raw_pause) if isinstance(raw_pause, str) else json.loads(raw_pause.decode("utf-8"))
-                        if pdata.get("paused"):
-                            await asyncio.sleep(2.0)
-                            continue
-                    except Exception:
-                        pass
+                # Check system emergency brake offloaded from event loop (fail-closed)
+                paused, _reason, _unavail, _details = await check_global_halt(self.redis)
+                if paused:
+                    await asyncio.sleep(2.0)
+                    continue
 
                 # Read 1 message at a time offloaded from event loop
                 messages = await asyncio.to_thread(

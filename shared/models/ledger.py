@@ -13,6 +13,8 @@ class LedgerEntry(BaseModel):
     event_type: str
     source: str
     details: Dict[str, Any] = Field(default_factory=dict)
+    prev_hash: Optional[str] = None
+    entry_hash: Optional[str] = None
 
 
 class IncidentReport(BaseModel):

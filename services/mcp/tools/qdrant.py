@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+from shared.auth.registry import get_qdrant_auth_headers
 from shared.config.loader import ConfigManager
 from shared.harness.embeddings import generate_embedding
 
@@ -119,6 +120,8 @@ async def qdrant_search(
 
     async def _execute(c: httpx.AsyncClient) -> Dict[str, Any]:
         raw_results: List[Dict[str, Any]] = []
+        qdrant_headers = get_qdrant_auth_headers(getattr(config.system.qdrant, "api_key", None))
+        req_kwargs: Dict[str, Any] = {"headers": qdrant_headers} if qdrant_headers else {}
 
         if query:
             # 1. Semantic search with embedding
@@ -138,10 +141,10 @@ async def qdrant_search(
                 payload["filter"] = filter_dict
 
             try:
-                resp = await c.post(endpoint, json=payload, timeout=15.0)
+                resp = await c.post(endpoint, json=payload, timeout=15.0, **req_kwargs)
                 if resp.status_code == 404 and collection != default_collection:
                     endpoint = f"{clean_qdrant_url}/collections/{default_collection}/points/search"
-                    resp = await c.post(endpoint, json=payload, timeout=15.0)
+                    resp = await c.post(endpoint, json=payload, timeout=15.0, **req_kwargs)
                 resp.raise_for_status()
                 data = resp.json()
                 raw_results = data.get("result", [])
@@ -161,10 +164,10 @@ async def qdrant_search(
                 payload["filter"] = filter_dict
 
             try:
-                resp = await c.post(endpoint, json=payload, timeout=15.0)
+                resp = await c.post(endpoint, json=payload, timeout=15.0, **req_kwargs)
                 if resp.status_code == 404 and collection != default_collection:
                     endpoint = f"{clean_qdrant_url}/collections/{default_collection}/points/scroll"
-                    resp = await c.post(endpoint, json=payload, timeout=15.0)
+                    resp = await c.post(endpoint, json=payload, timeout=15.0, **req_kwargs)
                 resp.raise_for_status()
                 data = resp.json()
                 raw_results = data.get("result", {}).get("points", [])

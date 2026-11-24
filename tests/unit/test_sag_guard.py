@@ -28,15 +28,23 @@ async def test_sag_guard_read_tool_passes_immediately():
     mock_mcp.call_tool.assert_called_once_with("prometheus_query", {"query": "up"})
 
 
+def _key_aware_get(mapping):
+    async def _get(key):
+        return mapping.get(key)
+    return _get
+
+
 @pytest.mark.asyncio
 async def test_sag_guard_write_tool_approved_proceeds():
     mock_mcp = AsyncMock()
     mock_mcp.call_tool.return_value = {"success": True}
     mock_redis = AsyncMock()
-    mock_redis.get.return_value = json.dumps({
-        "status": "approved",
-        "action_id": "act-123",
-        "proposal": {"actions": [{"tool_name": "restart_pod"}]},
+    mock_redis.get.side_effect = _key_aware_get({
+        "incident:inc-100:action:act-123": json.dumps({
+            "status": "approved",
+            "action_id": "act-123",
+            "proposal": {"actions": [{"tool_name": "restart_pod"}]},
+        })
     })
 
     guard = SAGGuard(mcp_client=mock_mcp, redis_client=mock_redis)
@@ -56,7 +64,9 @@ async def test_sag_guard_write_tool_pending_raises_approval_required():
     mock_mcp = AsyncMock()
     mock_redis = AsyncMock()
     mock_redis.rpush = MagicMock()
-    mock_redis.get.return_value = json.dumps({"status": "pending", "action_id": "act-123"})
+    mock_redis.get.side_effect = _key_aware_get({
+        "incident:inc-100:action:act-123": json.dumps({"status": "pending", "action_id": "act-123"})
+    })
 
     guard = SAGGuard(mcp_client=mock_mcp, redis_client=mock_redis)
 
@@ -76,10 +86,12 @@ async def test_sag_guard_write_tool_denied_raises_blocked_and_logs_ledger():
     mock_mcp = AsyncMock()
     mock_redis = AsyncMock()
     mock_redis.rpush = MagicMock()
-    mock_redis.get.return_value = json.dumps({
-        "status": "denied",
-        "action_id": "act-123",
-        "actor": "sre@example.com",
+    mock_redis.get.side_effect = _key_aware_get({
+        "incident:inc-100:action:act-123": json.dumps({
+            "status": "denied",
+            "action_id": "act-123",
+            "actor": "sre@example.com",
+        })
     })
 
     guard = SAGGuard(mcp_client=mock_mcp, redis_client=mock_redis)
@@ -134,9 +146,12 @@ async def test_sag_guard_write_tool_injection_rejected():
 async def test_check_approval_status_cases():
     mock_redis = AsyncMock()
 
-    # Case 0: Approved
-    mock_redis.get.return_value = json.dumps({"status": "approved"})
-    assert await check_approval_status(mock_redis, "inc-1", "act-1") == 0
+    # Case 0: Approved with bound tool
+    mock_redis.get.return_value = json.dumps({
+        "status": "approved",
+        "proposal": {"actions": [{"tool_name": "restart_pod"}]},
+    })
+    assert await check_approval_status(mock_redis, "inc-1", "act-1", tool_name="restart_pod") == 0
 
     # Case 1: Denied
     mock_redis.get.return_value = json.dumps({"status": "denied"})

@@ -135,14 +135,11 @@ async def _check_convergence_checkpoint(
         except Exception:
             pass
 
-    # 2. Check global System Halt
-    raw_pause = await _get_val("system:status:paused")
-    if raw_pause:
-        try:
-            if json.loads(raw_pause).get("paused"):
-                return "halted"
-        except Exception:
-            pass
+    # 2. Check global System Halt (fail-closed)
+    from shared.sag.halt import check_global_halt
+    paused, _reason, _unavail, _details = await check_global_halt(redis_client)
+    if paused:
+        return "halted"
 
     # 3. Check incident-level STANDBY
     raw_state = await _get_val(f"incident:{incident_id}:state")

@@ -89,8 +89,11 @@ class MCPClient:
         self.api_key_env = api_key_env
 
     def _get_headers(self) -> Optional[Dict[str, str]]:
+        effective_key = self.api_key
+        if not effective_key and not self.external:
+            effective_key = (os.getenv("AEGIS_MCP_AUTH_TOKEN") or "").strip() or None
         merged = build_auth_headers(
-            api_key=self.api_key,
+            api_key=effective_key,
             auth_type=self.auth_type,
             auth_header=self.auth_header,
             extra_headers=self.headers,
@@ -260,7 +263,7 @@ class MCPClient:
                 and incident_id
                 and (info["is_external"] or info["tool_mode"] == "write")
             ):
-                from shared.ledger.writer import append_ledger_entry
+                from shared.ledger.writer import append_ledger_entry_async
                 from shared.models.enums import IncidentState
                 from shared.models.ledger import LedgerEntry
 
@@ -281,7 +284,7 @@ class MCPClient:
                         "latency_ms": round(latency_ms, 2),
                     },
                 )
-                await asyncio.to_thread(append_ledger_entry, redis_client, str(incident_id), entry)
+                await append_ledger_entry_async(redis_client, str(incident_id), entry)
         except Exception:
             pass
 

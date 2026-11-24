@@ -380,17 +380,18 @@ async def test_execute_action_node_dynamic_tool_routing():
     mock_qdrant = AsyncMock(return_value={"results": []})
     mock_convergence = AsyncMock(return_value=(True, {}))
 
+    approved_payload = json.dumps({
+        "status": "approved",
+        "action_id": "act-ff-1",
+        "proposal": ff_proposal.model_dump(mode="json"),
+    })
     graph = create_remediation_graph(
         llm=fake_llm,
         qdrant_fn=mock_qdrant,
         convergence_fn=mock_convergence,
         redis_client=AsyncMock(
             get=AsyncMock(
-                return_value=json.dumps({
-                    "status": "approved",
-                    "action_id": "act-ff-1",
-                    "proposal": ff_proposal.model_dump(mode="json"),
-                })
+                side_effect=lambda k: approved_payload if k == "incident:inc-ff-1:action:act-ff-1" else None
             )
         ),
     )

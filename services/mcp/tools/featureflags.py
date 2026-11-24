@@ -6,11 +6,14 @@ from mcp.server.fastmcp import FastMCP
 
 from shared.auth.registry import get_endpoint_auth_headers
 from shared.config.loader import ConfigManager
+from shared.sag.halt import assert_not_globally_halted
 from shared.sag.validator import (
     check_injection,
+    claim_action_execution,
     get_redis_client,
     validate_environment,
     validate_feature_flag_name,
+    validate_incident_scope,
     verify_action_approved,
 )
 
@@ -161,7 +164,28 @@ async def toggle_feature_flag(
             **({"variant": variant} if variant is not None else {}),
         })
         r_client = redis_client if redis_client is not None else await get_redis_client()
-        await verify_action_approved(r_client, incident_id, action_id, tool_name="toggle_feature_flag")
+        await assert_not_globally_halted(r_client, tool_name="toggle_feature_flag")
+        params_for_binding: Dict[str, Any] = {
+            "flag_name": flag_name,
+            "enabled": enabled,
+            "environment": environment,
+            **({"variant": variant} if variant is not None else {}),
+        }
+        await verify_action_approved(
+            r_client,
+            incident_id,
+            action_id,
+            tool_name="toggle_feature_flag",
+            target_resource=flag_name,
+            parameters=params_for_binding,
+        )
+        await validate_incident_scope(
+            r_client,
+            incident_id,
+            namespace=None,
+            target_resource=None,
+            tool_name="toggle_feature_flag",
+        )
     except (ValueError, PermissionError) as exc:
         return {"success": False, "error": str(exc), "isError": True}
 
@@ -199,6 +223,12 @@ async def toggle_feature_flag(
 
         flags[clean_flag]["defaultVariant"] = target_variant
         config_data["flags"] = flags
+
+        try:
+            await assert_not_globally_halted(r_client, tool_name="toggle_feature_flag")
+            await claim_action_execution(r_client, incident_id, action_id, tool_name="toggle_feature_flag")
+        except PermissionError as exc:
+            return {"success": False, "isError": True, "error": str(exc)}
 
         write_resp = await c.post(write_url, json={"data": config_data}, timeout=10.0, **req_kwargs)
         write_resp.raise_for_status()

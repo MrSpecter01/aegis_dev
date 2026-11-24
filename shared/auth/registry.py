@@ -68,6 +68,20 @@ def get_endpoint_auth_headers(domain: str, mcp_endpoints: Any = None) -> Dict[st
     return build_auth_headers(api_key=api_key, auth_type=auth_type, auth_header=auth_header)
 
 
+def get_qdrant_auth_headers(api_key: Optional[str] = None) -> Dict[str, str]:
+    """Resolve outbound Qdrant API key header from explicit value, env var, or system config."""
+    key = (api_key or "").strip() if api_key else ""
+    if not key:
+        key = (os.getenv("QDRANT_API_KEY") or "").strip()
+    if not key:
+        try:
+            from shared.config.loader import ConfigManager
+            key = (getattr(ConfigManager().system.qdrant, "api_key", "") or "").strip()
+        except Exception:
+            key = ""
+    return {"api-key": key} if key else {}
+
+
 class AuthPrincipal(BaseModel):
     """Authenticated caller identity attached to API requests and audit events."""
 

@@ -38,11 +38,13 @@ class SystemConfigDetails(BaseModel):
 class RedisConfig(BaseModel):
     url: str = "redis://localhost:6379"
     db: int = 0
+    password: str = ""
 
 
 class QdrantConfig(BaseModel):
     url: str = "http://localhost:6333"
     collection: str = "aegis_runbooks"
+    api_key: str = ""
     embedding_provider: str = "ollama"
     embedding_model: str = "qwen3-embedding:0.6b-q8_0"
     catalog_mode: Literal["auto", "direct", "two_step"] = "auto"

@@ -16,7 +16,9 @@ def mock_config(mocker):
 
 @pytest.fixture
 def client(mock_config, mocker):
-    mocker.patch("redis.from_url", return_value=mocker.Mock())
+    mock_redis = mocker.Mock()
+    mock_redis.get.return_value = None
+    mocker.patch("redis.from_url", return_value=mock_redis)
     app = create_app()
     # Mock api_key in middleware so the test client passes
     from services.api_server.middleware import APIKeyMiddleware

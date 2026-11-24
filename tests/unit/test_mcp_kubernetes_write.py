@@ -14,17 +14,81 @@ from services.mcp.tools.kubernetes_write import (
 )
 
 
+def _make_approved_redis(service: str = "cartservice", namespace: str = "boutique"):
+    mock = AsyncMock()
+    action_record = {
+        "status": "approved",
+        "action_id": "act-test",
+        "proposal": {
+            "actions": [
+                {
+                    "tool_name": "restart_pod",
+                    "target_resource": service,
+                    "parameters": {"namespace": namespace, "pod_name": "cartservice-123"},
+                },
+                {
+                    "tool_name": "scale_deployment",
+                    "target_resource": service,
+                    "parameters": {"namespace": namespace, "deployment": "frontend", "replicas": 5},
+                },
+                {
+                    "tool_name": "rollback_release",
+                    "target_resource": service,
+                    "parameters": {"namespace": namespace, "app": "cartservice", "revision": 2},
+                },
+                {
+                    "tool_name": "update_resource_limits",
+                    "target_resource": service,
+                    "parameters": {
+                        "namespace": namespace,
+                        "deployment": "frontend",
+                        "limits": {"cpu": "500m", "memory": "512Mi"},
+                    },
+                },
+                {
+                    "tool_name": "drain_node",
+                    "target_resource": "node-1",
+                    "parameters": {"node": "node-1", "grace_period_seconds": 120},
+                },
+            ]
+        },
+    }
+    state_record = {
+        "incident_id": "inc-1",
+        "affected_namespace": namespace,
+        "affected_service": service,
+    }
+
+    async def _get(key: str):
+        if key == "system:status:paused":
+            return None
+        if key == "incident:inc-1:state":
+            return json.dumps(state_record)
+        if key == "incident:inc-1:action:act-test":
+            return json.dumps(action_record)
+        return None
+
+    mock.get.side_effect = _get
+    return mock
+
+
 @pytest.fixture
 def mock_approved_redis():
-    mock = AsyncMock()
-    mock.get.return_value = json.dumps({"status": "approved", "action_id": "act-test"})
-    return mock
+    return _make_approved_redis(service="cartservice")
 
 
 @pytest.fixture
 def mock_unapproved_redis():
     mock = AsyncMock()
-    mock.get.return_value = json.dumps({"status": "pending", "action_id": "act-test"})
+
+    async def _get(key: str):
+        if key == "system:status:paused":
+            return None
+        if key == "incident:inc-1:action:act-test":
+            return json.dumps({"status": "pending", "action_id": "act-test"})
+        return None
+
+    mock.get.side_effect = _get
     return mock
 
 
@@ -96,7 +160,8 @@ async def test_restart_pod_invalid_name(mock_approved_redis):
 
 
 @pytest.mark.asyncio
-async def test_scale_deployment_valid(mock_approved_redis):
+async def test_scale_deployment_valid():
+    redis_mock = _make_approved_redis(service="frontend")
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "PATCH"
         assert "/namespaces/boutique/deployments/frontend/scale" in str(request.url)
@@ -113,7 +178,7 @@ async def test_scale_deployment_valid(mock_approved_redis):
             incident_id="inc-1",
             action_id="act-test",
             client=client,
-            redis_client=mock_approved_redis,
+            redis_client=redis_mock,
             base_url="http://k8s.test",
         )
         assert res["success"] is True
@@ -192,7 +257,8 @@ async def test_rollback_release_invalid_revision(mock_approved_redis):
 
 
 @pytest.mark.asyncio
-async def test_update_resource_limits_valid(mock_approved_redis):
+async def test_update_resource_limits_valid():
+    redis_mock = _make_approved_redis(service="frontend")
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             return httpx.Response(200, json={"spec": {"template": {"spec": {"containers": [{"name": "frontend"}]}}}})
@@ -210,7 +276,7 @@ async def test_update_resource_limits_valid(mock_approved_redis):
             incident_id="inc-1",
             action_id="act-test",
             client=client,
-            redis_client=mock_approved_redis,
+            redis_client=redis_mock,
             base_url="http://k8s.test",
         )
         assert res["success"] is True

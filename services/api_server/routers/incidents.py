@@ -8,6 +8,7 @@ from pydantic import BaseModel, ValidationError
 
 from shared.audit.tracker import list_dropped_alerts, record_dropped_alert_async
 from shared.models.alerts import Alert, AlertGroup
+from shared.sag.halt import check_global_halt
 from services.api_server.auth_context import resolve_request_actor
 from services.api_server.incident_store import (
     generate_incident_id,
@@ -103,26 +104,18 @@ def _attach_actor_audit(meta: Dict[str, Any], actor_meta: Dict[str, Any]) -> Dic
     return enriched
 
 
-def _verify_not_emergency_halt(redis_client: Optional[Any]) -> None:
-    if not redis_client:
-        return
-    raw = redis_client.get("system:status:paused")
-    if not raw:
-        return
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8")
-    try:
-        data = json.loads(raw)
-        if data.get("paused"):
-            reason = data.get("reason", "Operator emergency halt active")
-            raise HTTPException(
-                status_code=423,
-                detail=f"System is in Fleet-Wide Emergency Standby: '{reason}'. Action execution, approvals, and incident mutations are locked. Resume fleet to proceed.",
-            )
-    except HTTPException:
-        raise
-    except Exception:
-        pass
+async def _verify_not_emergency_halt(redis_client: Optional[Any]) -> None:
+    paused, reason, unavailable, _details = await check_global_halt(redis_client)
+    if unavailable:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Global halt state unavailable (fail-closed): {reason}",
+        )
+    if paused:
+        raise HTTPException(
+            status_code=423,
+            detail=f"System is in Fleet-Wide Emergency Standby: '{reason}'. Action execution, approvals, and incident mutations are locked. Resume fleet to proceed.",
+        )
 
 
 def _resolve_allowed_namespaces(request: Request) -> Optional[list[str]]:
@@ -270,7 +263,7 @@ async def get_incident_ledger(incident_id: str, request: Request):
 async def get_incident_report(incident_id: str, request: Request):
     from pathlib import Path
     redis_client = getattr(request.app.state, "redis", None)
-    incident = get_incident(redis_client, incident_id)
+    incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
     incident_id = incident.get("incident_id", incident_id)
@@ -309,8 +302,8 @@ async def get_incident_report(incident_id: str, request: Request):
 @router.post("/incidents/{incident_id}/transition")
 async def transition_incident(incident_id: str, req: TransitionRequest, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
-    _verify_not_emergency_halt(redis_client)
-    incident = get_incident(redis_client, incident_id)
+    await _verify_not_emergency_halt(redis_client)
+    incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
     incident_id = incident.get("incident_id", incident_id)
@@ -354,8 +347,8 @@ async def transition_incident(incident_id: str, req: TransitionRequest, request:
 @router.post("/incidents/{incident_id}/escalate")
 async def escalate_incident(incident_id: str, req: EscalateRequest, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
-    _verify_not_emergency_halt(redis_client)
-    incident = get_incident(redis_client, incident_id)
+    await _verify_not_emergency_halt(redis_client)
+    incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
     incident_id = incident.get("incident_id", incident_id)
@@ -379,7 +372,7 @@ async def escalate_incident(incident_id: str, req: EscalateRequest, request: Req
 @router.post("/incidents/{incident_id}/close")
 async def close_incident(incident_id: str, req: CloseRequest, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
-    incident = get_incident(redis_client, incident_id)
+    incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
     incident_id = incident.get("incident_id", incident_id)
@@ -416,7 +409,7 @@ async def close_incident(incident_id: str, req: CloseRequest, request: Request):
 @router.post("/incidents/{incident_id}/drop")
 async def drop_incident(incident_id: str, req: DropRequest, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
-    incident = get_incident(redis_client, incident_id)
+    incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
     incident_id = incident.get("incident_id", incident_id)
@@ -437,6 +430,7 @@ async def drop_incident(incident_id: str, req: DropRequest, request: Request):
 
     # Set dropped flag in Redis to stop workers immediately
     if redis_client is not None:
+        from services.api_server.sag.approval import cancel_active_action_on_drop
         drop_payload = json.dumps({
             "dropped": True,
             "dropped_at": datetime.now(timezone.utc).isoformat(),
@@ -445,25 +439,8 @@ async def drop_incident(incident_id: str, req: DropRequest, request: Request):
             "channel": req.channel,
             "reason": reason,
         })
-        redis_client.set(f"incident:{incident_id}:dropped", drop_payload)
-        # Cancel any active action proposal
-        raw_act = redis_client.get(f"incident:{incident_id}:action")
-        if raw_act:
-            try:
-                act_data = json.loads(raw_act) if isinstance(raw_act, str) else raw_act
-                if act_data.get("status") in ("pending", "approved"):
-                    act_data["status"] = "cancelled"
-                    act_data["cancelled_at"] = datetime.now(timezone.utc).isoformat()
-                    act_data["reason"] = f"Incident dropped: {reason}"
-                    saved = json.dumps(act_data)
-                    redis_client.set(f"incident:{incident_id}:action", saved)
-                    act_id = act_data.get("action_id")
-                    if act_id:
-                        redis_client.set(f"incident:{incident_id}:action:{act_id}", saved)
-                        if hasattr(redis_client, "srem"):
-                            redis_client.srem(f"incident:{incident_id}:approved_actions", act_id)
-            except Exception:
-                pass
+        await asyncio.to_thread(redis_client.set, f"incident:{incident_id}:dropped", drop_payload)
+        await asyncio.to_thread(cancel_active_action_on_drop, redis_client, incident_id, reason)
 
     try:
         meta = _attach_actor_audit({"reason": reason, "action": "dropped", "channel": req.channel}, actor_meta)
@@ -481,8 +458,8 @@ async def drop_incident(incident_id: str, req: DropRequest, request: Request):
 @router.post("/incidents/{incident_id}/pause")
 async def pause_incident(incident_id: str, req: PauseRequest, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
-    _verify_not_emergency_halt(redis_client)
-    incident = get_incident(redis_client, incident_id)
+    await _verify_not_emergency_halt(redis_client)
+    incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
     incident_id = incident.get("incident_id", incident_id)
@@ -506,8 +483,8 @@ async def pause_incident(incident_id: str, req: PauseRequest, request: Request):
 @router.post("/incidents/{incident_id}/resume")
 async def resume_incident(incident_id: str, req: ResumeRequest, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
-    _verify_not_emergency_halt(redis_client)
-    incident = get_incident(redis_client, incident_id)
+    await _verify_not_emergency_halt(redis_client)
+    incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
     incident_id = incident.get("incident_id", incident_id)
@@ -522,7 +499,7 @@ async def resume_incident(incident_id: str, req: ResumeRequest, request: Request
     )
     pre_pause_state = None
     if redis_client is not None:
-        raw_pre = redis_client.get(f"incident:{incident_id}:pre_pause_state")
+        raw_pre = await asyncio.to_thread(redis_client.get, f"incident:{incident_id}:pre_pause_state")
         if raw_pre:
             if isinstance(raw_pre, (bytes, bytearray)):
                 raw_pre = raw_pre.decode("utf-8")
@@ -530,7 +507,8 @@ async def resume_incident(incident_id: str, req: ResumeRequest, request: Request
 
     if req.instruction and req.instruction.strip():
         from services.api_server.sag.approval import record_steering_instruction
-        record_steering_instruction(
+        await asyncio.to_thread(
+            record_steering_instruction,
             redis_client=redis_client,
             incident_id=incident_id,
             instruction=req.instruction,
@@ -568,12 +546,12 @@ async def get_incident_action(incident_id: str, request: Request, action_id: Opt
     if not redis_client:
         raise HTTPException(status_code=404, detail="No action record found")
 
-    incident = get_incident(redis_client, incident_id)
+    incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if incident:
         incident_id = incident.get("incident_id", incident_id)
 
     key = f"incident:{incident_id}:action:{action_id}" if action_id else f"incident:{incident_id}:action"
-    raw = redis_client.get(key)
+    raw = await asyncio.to_thread(redis_client.get, key)
     if not raw:
         raise HTTPException(status_code=404, detail="No action record found")
 
@@ -587,9 +565,11 @@ async def get_incident_action(incident_id: str, request: Request, action_id: Opt
 
 @router.post("/incidents/{incident_id}/approve")
 async def approve_incident_action(incident_id: str, req: ApprovalDecisionRequest, request: Request):
+    from services.api_server.sag.approval import atomic_decide_action
+
     redis_client = getattr(request.app.state, "redis", None)
-    _verify_not_emergency_halt(redis_client)
-    incident = get_incident(redis_client, incident_id)
+    await _verify_not_emergency_halt(redis_client)
+    incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
     incident_id = incident.get("incident_id", incident_id)
@@ -602,34 +582,11 @@ async def approve_incident_action(incident_id: str, req: ApprovalDecisionRequest
         raise HTTPException(status_code=400, detail="instruction is required when decision is 'steer'")
 
     action_key = f"incident:{incident_id}:action:{req.action_id}"
-    raw = None
-    if redis_client is not None:
-        raw = redis_client.get(action_key)
-
-    if not raw:
-        raise HTTPException(status_code=404, detail=f"Action proposal '{req.action_id}' not found")
-
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8")
-
-    try:
-        record = json.loads(raw) if isinstance(raw, str) else raw
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Corrupt action record in store: {exc}")
-
-    current_status = record.get("status")
-    non_overridable = {"steered", "timed_out", "expired"}
-    # Deny wins permanently: a denied action cannot be approved, steered, or re-decided
-    if (current_status == "denied") \
-       or (current_status == "approved" and decision == "approved") \
-       or (current_status in non_overridable and decision != "denied"):
-        raise HTTPException(
-            status_code=409,
-            detail=f"Action '{req.action_id}' has already been decided: '{current_status}'",
-        )
-
     machine = load_machine(incident_id, redis_client)
     if decision == "approved" and machine.state not in ("AWAITING_APPROVAL", "ESCALATED"):
+        raw_exists = await asyncio.to_thread(redis_client.get, action_key) if redis_client is not None else None
+        if not raw_exists:
+            raise HTTPException(status_code=404, detail=f"Action proposal '{req.action_id}' not found")
         raise HTTPException(status_code=409, detail=f"Incident is in {machine.state}; cannot approve")
 
     actor, actor_meta = resolve_request_actor(
@@ -640,27 +597,25 @@ async def approve_incident_action(incident_id: str, req: ApprovalDecisionRequest
         req.telegram_username,
         req.telegram_full_name,
     )
-    now_iso = datetime.now(timezone.utc).isoformat()
-    record["status"] = "steered" if decision == "steer" else decision
-    record["decided_by"] = actor
-    record["decided_by_meta"] = actor_meta
-    if actor_meta.get("key_id"):
-        record["auth_key_id"] = actor_meta["key_id"]
-    record["channel"] = req.channel
-    record["decided_at"] = now_iso
-    if req.reason:
-        record["reason"] = req.reason
-    if req.instruction:
-        record["instruction"] = req.instruction
 
-    if redis_client is not None:
-        raw_to_save = json.dumps(record)
-        redis_client.set(action_key, raw_to_save)
-        redis_client.set(f"incident:{incident_id}:action", raw_to_save)
-        if decision == "approved" and hasattr(redis_client, "sadd"):
-            redis_client.sadd(f"incident:{incident_id}:approved_actions", req.action_id)
-        elif decision == "denied" and hasattr(redis_client, "srem"):
-            redis_client.srem(f"incident:{incident_id}:approved_actions", req.action_id)
+    outcome, _record, detail = await asyncio.to_thread(
+        atomic_decide_action,
+        redis_client,
+        incident_id,
+        req.action_id,
+        decision,
+        actor,
+        actor_meta,
+        req.channel,
+        req.reason,
+        req.instruction,
+    )
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail=detail)
+    if outcome == "corrupt":
+        raise HTTPException(status_code=500, detail=detail)
+    if outcome in ("conflict", "expired"):
+        raise HTTPException(status_code=409, detail=detail)
 
     if decision == "approved":
         try:
@@ -757,8 +712,8 @@ async def approve_incident_action(incident_id: str, req: ApprovalDecisionRequest
 @router.post("/incidents/{incident_id}/steer")
 async def steer_incident(incident_id: str, req: SteerRequest, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
-    _verify_not_emergency_halt(redis_client)
-    incident = get_incident(redis_client, incident_id)
+    await _verify_not_emergency_halt(redis_client)
+    incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
     incident_id = incident.get("incident_id", incident_id)
@@ -775,8 +730,28 @@ async def steer_incident(incident_id: str, req: SteerRequest, request: Request):
         req.telegram_full_name,
     )
 
-    from services.api_server.sag.approval import record_steering_instruction
-    record_steering_instruction(
+    from services.api_server.sag.approval import atomic_decide_action, record_steering_instruction
+
+    if req.action_id and redis_client:
+        outcome, _rec, detail = await asyncio.to_thread(
+            atomic_decide_action,
+            redis_client,
+            incident_id,
+            req.action_id,
+            "steer",
+            actor,
+            actor_meta,
+            req.channel,
+            None,
+            req.instruction,
+        )
+        if outcome == "conflict":
+            raise HTTPException(status_code=409, detail=detail)
+        if outcome == "corrupt":
+            raise HTTPException(status_code=500, detail=detail)
+
+    await asyncio.to_thread(
+        record_steering_instruction,
         redis_client=redis_client,
         incident_id=incident_id,
         instruction=req.instruction,
@@ -784,24 +759,6 @@ async def steer_incident(incident_id: str, req: SteerRequest, request: Request):
         channel=req.channel,
         action_id=req.action_id,
     )
-
-    if req.action_id and redis_client:
-        act_key = f"incident:{incident_id}:action:{req.action_id}"
-        raw_act = redis_client.get(act_key)
-        if raw_act:
-            try:
-                if isinstance(raw_act, (bytes, bytearray)):
-                    raw_act = raw_act.decode("utf-8")
-                act_dict = json.loads(raw_act) if isinstance(raw_act, str) else raw_act
-                act_dict["status"] = "steered"
-                act_dict["decided_by"] = actor
-                act_dict["decided_by_meta"] = actor_meta
-                if actor_meta.get("key_id"):
-                    act_dict["auth_key_id"] = actor_meta["key_id"]
-                act_dict["instruction"] = req.instruction
-                redis_client.set(act_key, json.dumps(act_dict))
-            except Exception as exc:
-                logger.warning("Failed to update action status to steered for incident %s: %s", incident_id, exc, exc_info=True)
 
     machine = load_machine(incident_id, redis_client)
     try:
@@ -826,12 +783,12 @@ async def steer_incident(incident_id: str, req: SteerRequest, request: Request):
 @router.get("/incidents/{incident_id}/steering")
 async def get_incident_steering(incident_id: str, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
-    incident = get_incident(redis_client, incident_id)
+    incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
     incident_id = incident.get("incident_id", incident_id)
 
     from services.api_server.sag.approval import get_steering_instructions
-    return get_steering_instructions(redis_client, incident_id)
+    return await asyncio.to_thread(get_steering_instructions, redis_client, incident_id)
 
 

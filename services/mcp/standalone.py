@@ -1,11 +1,15 @@
 import argparse
+import logging
 import os
 from typing import Callable, Dict, List, Optional
 import urllib.parse
 from mcp.server.fastmcp import FastMCP
 from starlette.responses import JSONResponse
 
+logger = logging.getLogger("aegis.mcp.standalone")
+
 from shared.config.loader import ConfigManager
+from services.mcp.auth import wrap_mcp_with_auth
 from services.mcp.tools import (
     prometheus,
     loki,
@@ -91,7 +95,7 @@ def create_standalone_mcp(service: str, host: str = "0.0.0.0", port: Optional[in
             status_code=200,
         )
 
-    return app
+    return wrap_mcp_with_auth(app)
 
 
 def main():

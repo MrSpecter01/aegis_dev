@@ -5,7 +5,7 @@ import sys
 from typing import Any, Optional
 
 from shared.config.loader import ConfigManager
-from shared.sag.validator import is_tool_allowed
+from shared.sag.validator import extract_allowed_tools, is_record_expired, is_tool_allowed
 
 
 async def check_approval_status(
@@ -52,14 +52,12 @@ async def check_approval_status(
 
     status = record.get("status")
     if status == "approved":
+        expired, _exp_reason = is_record_expired(record)
+        if expired:
+            return 1
         if tool_name is not None:
-            actions_list = record.get("proposal", {}).get("actions", [])
-            if not actions_list and "actions" in record:
-                actions_list = record.get("actions", [])
-            allowed = {a.get("tool_name") for a in actions_list if isinstance(a, dict)}
-            if record.get("tool_name"):
-                allowed.add(record.get("tool_name"))
-            if allowed and not is_tool_allowed(tool_name, allowed):
+            allowed = extract_allowed_tools(record)
+            if not allowed or not is_tool_allowed(tool_name, allowed):
                 return 1
         return 0
     elif status == "denied":

@@ -2,7 +2,7 @@
 
 **Autonomous AI-Powered Site Reliability Engineering (SRE) & Incident Response Platform**
 
-Aegis is a modular, multi-service incident response platform that automates alert triage, parallel root-cause investigation, policy-guarded remediation, and post-incident reporting—while keeping human operators firmly in control through deterministic safety guardrails and an append-only audit ledger.
+Aegis is a modular, multi-service incident response platform that automates alert triage, parallel root-cause investigation, policy-guarded remediation, and post-incident reporting—while keeping human operators firmly in control through deterministic safety guardrails and a tamper-evident hash-chained audit ledger.
 
 ---
 
@@ -31,7 +31,7 @@ During an outage, operators face a flood of correlated alerts, logs, metrics, an
 
 **Aegis** is built around a simple philosophy: **let autonomous AI agents handle high-speed investigation and correlation, while deterministic guardrails and human operators govern every state-changing action.**
 
-Every incident follows a structured three-phase lifecycle backed by an immutable Redis ledger:
+Every incident follows a structured three-phase lifecycle backed by a hash-chained Redis audit ledger (tamper-evident via SHA-256 entry linkage; pair with external WORM storage for regulated retention):
 
 1. **Phase 1 — Triage & Topological Correlation (`phase1-worker`):**
    Ingests firing alerts, deduplicates and groups related signals within a configurable window, maps affected services against the target deployment's dependency graph to isolate upstream root-cause candidates, and produces initial triage context.

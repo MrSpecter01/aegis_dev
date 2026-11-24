@@ -31,11 +31,17 @@ services:
     image: redis:7-alpine
     container_name: aegis-redis
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - 'if [ -n "$REDIS_PASSWORD" ]; then exec redis-server --requirepass "$REDIS_PASSWORD"; else exec redis-server; fi'
     volumes:
       - redis-data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", 'if [ -n "$REDIS_PASSWORD" ]; then REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping; else redis-cli ping; fi']
       interval: 10s
       timeout: 5s
       retries: 5
@@ -48,7 +54,9 @@ services:
     image: qdrant/qdrant:v1.19.1
     container_name: aegis-qdrant
     ports:
-      - "${QDRANT_PORT:-6333}:6333"
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
+    environment:
+      - QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY:-}
     volumes:
       - qdrant-data:/qdrant/storage
     healthcheck:
@@ -226,12 +234,18 @@ services:
         required: false
     environment:
       - REDIS_URL=redis://redis:6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
       - AEGIS_MCP_URL=http://aegis-mcp:9000/mcp
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
       - AEGIS_API_KEY=${AEGIS_API_KEY:-aegis-secret-key-dev}
       - AEGIS_ALERTMANAGER_API_KEY=${AEGIS_ALERTMANAGER_API_KEY:-aegis-alertmanager-key-dev}
       - AEGIS_INTERNAL_API_PORT=8081
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
       - TELEGRAM_BOT_URL=http://aegis-telegram-bot:8088
       - KUBECONFIG_PATH=${KUBECONFIG_PATH:-}
     depends_on:
@@ -257,7 +271,7 @@ services:
         aegis-base: "service:aegis-base"
     container_name: aegis-mcp
     ports:
-      - "${AEGIS_MCP_PORT:-9000}:9000"
+      - "127.0.0.1:${AEGIS_MCP_PORT:-9000}:9000"
     volumes:
       - ../config:/app/config:ro
       - ./:/app/deploy:ro
@@ -265,6 +279,9 @@ services:
       - ../shared:/app/shared:ro
     environment:
       - REDIS_URL=redis://redis:6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
       - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
       - KUBERNETES_URL=${KUBERNETES_URL:-}
@@ -442,13 +459,15 @@ services:
         aegis-base: "service:aegis-base"
     container_name: aegis-topology-mcp
     ports:
-      - "${TOPOLOGY_MCP_PORT:-9008}:9008"
+      - "127.0.0.1:${TOPOLOGY_MCP_PORT:-9008}:9008"
     volumes:
       - ../data:/data
       - ../config:/app/config:ro
       - ../shared:/app/shared:ro
     environment:
       - REDIS_URL=redis://redis:6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -477,6 +496,8 @@ services:
       - ../services/phase1_worker:/app/services/phase1_worker:ro
     environment:
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - AEGIS_API_URL=${AEGIS_INTERNAL_API_URL:-http://aegis-api:8081}
       - AEGIS_INTERNAL_API_URL=${AEGIS_INTERNAL_API_URL:-http://aegis-api:8081}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
@@ -484,6 +505,7 @@ services:
       - AEGIS_PROMPTS_DIR=/app/seed/prompts
       - AEGIS_CONFIG_DIR=/app/config
       - AEGIS_MCP_URL=http://aegis-mcp:9000/mcp
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -512,6 +534,8 @@ services:
       - ../services/phase2_worker:/app/services/phase2_worker:ro
     environment:
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - AEGIS_API_URL=${AEGIS_INTERNAL_API_URL:-http://aegis-api:8081}
       - AEGIS_INTERNAL_API_URL=${AEGIS_INTERNAL_API_URL:-http://aegis-api:8081}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
@@ -519,6 +543,7 @@ services:
       - AEGIS_PROMPTS_DIR=/app/seed/prompts
       - AEGIS_CONFIG_DIR=/app/config
       - AEGIS_MCP_URL=http://aegis-mcp:9000/mcp
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -547,6 +572,8 @@ services:
       - ../services/phase3_worker:/app/services/phase3_worker:ro
     environment:
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - AEGIS_API_URL=${AEGIS_INTERNAL_API_URL:-http://aegis-api:8081}
       - AEGIS_INTERNAL_API_URL=${AEGIS_INTERNAL_API_URL:-http://aegis-api:8081}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
@@ -555,6 +582,7 @@ services:
       - AEGIS_PROMPTS_DIR=/app/seed/prompts
       - AEGIS_CONFIG_DIR=/app/config
       - AEGIS_MCP_URL=http://aegis-mcp:9000/mcp
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
     depends_on:
       redis:
         condition: service_healthy

@@ -1,6 +1,10 @@
+import asyncio
+from datetime import datetime, timezone
+import inspect
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
+import uuid
 from shared.config.loader import ConfigManager
 
 INJECTION_PATTERNS = re.compile(
@@ -211,7 +215,7 @@ def is_tool_allowed(tool_name: str, allowed_tools: Any, sag_config: Optional[Any
     3. Configured aliases dynamically loaded from sag_policies.yaml
     """
     if not allowed_tools:
-        return True
+        return False
 
     allowed_set = set(allowed_tools) if isinstance(allowed_tools, (set, list, tuple)) else {allowed_tools}
     if tool_name in allowed_set:
@@ -249,22 +253,224 @@ def is_tool_allowed(tool_name: str, allowed_tools: Any, sag_config: Optional[Any
     return False
 
 
+def canonicalize_tool_name(tool_name: str, sag_config: Optional[Any] = None) -> str:
+    """Resolve a tool name (prefixed or aliased) to its canonical SAG policy key."""
+    cleaned = str(tool_name or "").strip()
+    if not cleaned:
+        return ""
+
+    cfg = sag_config
+    if cfg is None:
+        try:
+            cfg = ConfigManager().sag
+        except Exception:
+            cfg = None
+
+    if cfg and hasattr(cfg, "tools"):
+        if cleaned in cfg.tools:
+            return cleaned
+        for canonical, policy in cfg.tools.items():
+            aliases = getattr(policy, "aliases", []) or []
+            family = {canonical, *aliases}
+            if any(
+                cleaned == member or cleaned.endswith(f"_{member}") or member.endswith(f"_{cleaned}")
+                for member in family
+            ):
+                return canonical
+
+    return cleaned
+
+
+async def claim_action_execution(
+    redis_client: Any,
+    incident_id: str,
+    action_id: str,
+    tool_name: str,
+    ttl_seconds: int = 86400,
+) -> str:
+    """Atomically claim one-time execution for an approved (incident, action, tool) tuple."""
+    if redis_client is None:
+        raise PermissionError("Redis client is not available to claim action execution")
+
+    canonical = canonicalize_tool_name(tool_name)
+    claim_key = f"incident:{incident_id}:action:{action_id}:claimed:{canonical}"
+    nonce = uuid.uuid4().hex
+    payload = json.dumps({
+        "nonce": nonce,
+        "tool": canonical,
+        "claimed_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+    has_pool = getattr(redis_client, "connection_pool", None) is not None
+    store_dict = getattr(redis_client, "store", None)
+    if not has_pool and isinstance(store_dict, dict):
+        if claim_key in store_dict:
+            raise PermissionError(
+                f"Action '{action_id}' for tool '{canonical}' has already been executed (replay blocked)."
+            )
+        redis_client.set(claim_key, payload, ex=ttl_seconds)
+        return nonce
+
+    set_fn = getattr(redis_client, "set", None)
+    if set_fn is None:
+        raise PermissionError("Redis client does not support atomic execution claims")
+
+    if asyncio.iscoroutinefunction(set_fn):
+        claimed = await redis_client.set(claim_key, payload, nx=True, ex=ttl_seconds)
+    else:
+        claimed = await asyncio.to_thread(set_fn, claim_key, payload, nx=True, ex=ttl_seconds)
+        if inspect.isawaitable(claimed):
+            claimed = await claimed
+
+    if not claimed:
+        raise PermissionError(
+            f"Action '{action_id}' for tool '{canonical}' has already been executed (replay blocked)."
+        )
+
+    return nonce
+
+
+async def _redis_get(redis_client: Any, key: str) -> Any:
+    """Read a key from either an async or sync Redis client."""
+    get_fn = getattr(redis_client, "get", None)
+    if get_fn is None:
+        return None
+    res = get_fn(key)
+    if inspect.isawaitable(res):
+        return await res
+    return res
+
+
+def extract_allowed_tools(record: Dict[str, Any]) -> Set[str]:
+    """Extract authorized tool names from an approval record."""
+    actions_list = record.get("proposal", {}).get("actions", [])
+    if not actions_list and "actions" in record:
+        actions_list = record.get("actions", [])
+    allowed: Set[str] = {
+        a.get("tool_name").strip()
+        for a in actions_list
+        if isinstance(a, dict) and isinstance(a.get("tool_name"), str) and a.get("tool_name").strip()
+    }
+    top_tool = record.get("tool_name")
+    if isinstance(top_tool, str) and top_tool.strip():
+        allowed.add(top_tool.strip())
+    return allowed
+
+
+def is_record_expired(record: Dict[str, Any]) -> Tuple[bool, str]:
+    """Check whether an approval record's expires_at timestamp has elapsed or is invalid."""
+    if "expires_at" not in record or record.get("expires_at") is None:
+        return False, ""
+    raw_val = str(record.get("expires_at")).strip()
+    if not raw_val:
+        return True, "Invalid expires_at timestamp: empty"
+    try:
+        exp = datetime.fromisoformat(raw_val.replace("Z", "+00:00"))
+    except ValueError:
+        return True, f"Invalid expires_at timestamp: {raw_val}"
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp <= datetime.now(timezone.utc):
+        return True, f"Action expired at {raw_val}"
+    return False, ""
+
+
+def _strip_namespace_qualifier(val: str, namespace: Optional[str] = None) -> str:
+    res = str(val).strip().split("/")[-1]
+    if namespace and res.endswith(f".{namespace}"):
+        res = res[: -len(f".{namespace}")]
+    return res
+
+
+def _normalize_limits_for_compare(val: Any) -> Any:
+    if not isinstance(val, dict):
+        return val
+    out = dict(val)
+    if "memory" in out and out["memory"] is not None:
+        out["memory"] = normalize_k8s_memory_quantity(str(out["memory"]))
+    if "cpu" in out and out["cpu"] is not None:
+        out["cpu"] = str(out["cpu"]).strip()
+    return out
+
+
+def _validate_action_binding(
+    record: Dict[str, Any],
+    tool_name: str,
+    target_resource: Optional[str] = None,
+    parameters: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Ensure requested target and parameters match at least one approved action item."""
+    if target_resource is None and parameters is None:
+        return
+
+    actions_list = record.get("proposal", {}).get("actions", [])
+    if not actions_list and "actions" in record:
+        actions_list = record.get("actions", [])
+
+    matching = [
+        a
+        for a in actions_list
+        if isinstance(a, dict)
+        and isinstance(a.get("tool_name"), str)
+        and a.get("tool_name").strip()
+        and is_tool_allowed(tool_name, {a["tool_name"].strip()})
+    ]
+    if not matching:
+        return
+
+    is_restart = tool_name == "restart_pod" or tool_name.endswith("_restart_pod")
+    for item in matching:
+        app_params = item.get("parameters") or {}
+        ns = (parameters or {}).get("namespace") or (
+            app_params.get("namespace") if isinstance(app_params, dict) else None
+        )
+
+        if target_resource is not None and item.get("target_resource"):
+            req_res = _strip_namespace_qualifier(target_resource, ns)
+            app_res = _strip_namespace_qualifier(item["target_resource"], ns)
+            if not (req_res == app_res or (is_restart and req_res.startswith(f"{app_res}-"))):
+                continue
+
+        if parameters is not None and isinstance(app_params, dict):
+            param_mismatch = False
+            for k, approved_val in app_params.items():
+                if k in parameters and approved_val is not None:
+                    req_val = parameters[k]
+                    if k == "limits" and isinstance(req_val, dict) and isinstance(approved_val, dict):
+                        if _normalize_limits_for_compare(req_val) != _normalize_limits_for_compare(approved_val):
+                            param_mismatch = True
+                            break
+                    elif req_val != approved_val:
+                        param_mismatch = True
+                        break
+            if param_mismatch:
+                continue
+
+        return
+
+    raise PermissionError(
+        f"Requested target/parameters for tool '{tool_name}' do not match approved action '{record.get('action_id')}'"
+    )
+
+
 async def verify_action_approved(
     redis_client: Any,
     incident_id: str,
     action_id: str,
     tool_name: Optional[str] = None,
+    target_resource: Optional[str] = None,
+    parameters: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Authoritative Redis approval check for Safety Action Gateway.
     Raises PermissionError if the action is not found, expired, or not in 'approved' status,
-    or if tool_name is provided and not part of the approved action proposal.
+    or if tool_name/target/parameters do not match the approved action proposal.
     """
     if redis_client is None:
         raise PermissionError("Redis client is not available to verify action approval")
 
     key = f"incident:{incident_id}:action:{action_id}"
-    raw = await redis_client.get(key)
+    raw = await _redis_get(redis_client, key)
 
     if not raw:
         raise PermissionError(
@@ -297,16 +503,24 @@ async def verify_action_approved(
             f"Action '{action_id}' is not approved (current status: '{status}'). Approval required before execution."
         )
 
+    expired, exp_reason = is_record_expired(record)
+    if expired:
+        raise PermissionError(f"Action '{action_id}' is expired: {exp_reason}")
+
     if tool_name is not None:
-        actions_list = record.get("proposal", {}).get("actions", [])
-        if not actions_list and "actions" in record:
-            actions_list = record.get("actions", [])
-        allowed = {a.get("tool_name") for a in actions_list if isinstance(a, dict)}
-        if record.get("tool_name"):
-            allowed.add(record.get("tool_name"))
-        if allowed:
-            if not is_tool_allowed(tool_name, allowed):
-                raise PermissionError(f"Tool '{tool_name}' is not part of approved action '{action_id}' (allowed: {allowed})")
+        allowed = extract_allowed_tools(record)
+        if not allowed:
+            raise PermissionError(f"Approved action '{action_id}' has no authorized tools bound to it.")
+        if not is_tool_allowed(tool_name, allowed):
+            raise PermissionError(
+                f"Tool '{tool_name}' is not part of approved action '{action_id}' (allowed: {allowed})"
+            )
+        _validate_action_binding(
+            record,
+            tool_name,
+            target_resource=target_resource,
+            parameters=parameters,
+        )
 
     return record
 
@@ -326,8 +540,8 @@ async def validate_incident_scope(
     1. Global / Tool Policy Namespace Whitelist (Tier 1):
        Verifies `namespace` is authorized by SAG policy.
     2. Incident Context Scope (Tier 2):
-       Verifies `namespace` matches the incident's affected_namespace (or related alerts).
-       If `target_resource` is provided, verifies it matches the affected_service.
+       Requires incident state in Redis and verifies `namespace` and `target_resource`
+       fall strictly within the incident's authorized boundary.
     """
     # 1. Tier 1: Global / Tool Policy Namespace Whitelist
     cfg = sag_config
@@ -348,40 +562,60 @@ async def validate_incident_scope(
                 f"Namespace '{namespace}' is not permitted by SAG policy. Authorized namespaces: {allowed_ns_list}"
             )
 
-    # 2. Tier 2: Incident Context Boundary Check from Redis
-    if redis_client is not None and incident_id:
-        raw_state = await redis_client.get(f"incident:{incident_id}:state")
-        if raw_state:
-            if isinstance(raw_state, (bytes, bytearray)):
-                raw_state = raw_state.decode("utf-8")
-            state_data = json.loads(raw_state) if isinstance(raw_state, str) else raw_state
-            expected_ns = state_data.get("affected_namespace")
-            expected_svc = state_data.get("affected_service")
+    # 2. Tier 2: Incident Context Boundary Check from Redis (fail-closed)
+    if redis_client is None or not incident_id:
+        raise PermissionError("Incident scope cannot be verified: Redis client or incident_id missing.")
 
-            allowed_incident_ns = {expected_ns} if expected_ns else set()
+    raw_state = await _redis_get(redis_client, f"incident:{incident_id}:state")
+    if not raw_state:
+        raise PermissionError(
+            f"Action rejected by SAG: Missing incident state for '{incident_id}'; cannot verify incident scope."
+        )
 
-            # Include related alert namespaces if cross-namespace incident
-            raw_grp = await redis_client.get(f"incident:{incident_id}:alert_group")
-            if raw_grp:
-                if isinstance(raw_grp, (bytes, bytearray)):
-                    raw_grp = raw_grp.decode("utf-8")
-                grp_data = json.loads(raw_grp) if isinstance(raw_grp, str) else raw_grp
+    if isinstance(raw_state, (bytes, bytearray)):
+        raw_state = raw_state.decode("utf-8")
+    try:
+        state_data = json.loads(raw_state) if isinstance(raw_state, str) else raw_state
+    except json.JSONDecodeError as exc:
+        raise PermissionError(
+            f"Action rejected by SAG: Corrupted incident state for '{incident_id}': {exc}"
+        )
+    if not isinstance(state_data, dict):
+        raise PermissionError(
+            f"Action rejected by SAG: Corrupted incident state for '{incident_id}'."
+        )
+
+    expected_ns = state_data.get("affected_namespace")
+    expected_svc = state_data.get("affected_service")
+    allowed_incident_ns = {expected_ns} if expected_ns else set()
+
+    # Include related alert namespaces if cross-namespace incident
+    raw_grp = await _redis_get(redis_client, f"incident:{incident_id}:alert_group")
+    if raw_grp:
+        if isinstance(raw_grp, (bytes, bytearray)):
+            raw_grp = raw_grp.decode("utf-8")
+        try:
+            grp_data = json.loads(raw_grp) if isinstance(raw_grp, str) else raw_grp
+            if isinstance(grp_data, dict):
                 for a in grp_data.get("related_alerts", []):
                     ns_lbl = a.get("labels", {}).get("namespace") if isinstance(a, dict) else getattr(a, "namespace", None)
                     if ns_lbl:
                         allowed_incident_ns.add(ns_lbl)
+        except json.JSONDecodeError:
+            pass
 
-            if namespace and allowed_incident_ns and namespace not in allowed_incident_ns:
-                raise PermissionError(
-                    f"Action rejected by SAG: Proposed namespace '{namespace}' does not match incident authorized scope {sorted(list(allowed_incident_ns))}."
-                )
+    if namespace and allowed_incident_ns and namespace not in allowed_incident_ns:
+        raise PermissionError(
+            f"Action rejected by SAG: Proposed namespace '{namespace}' does not match incident authorized scope {sorted(list(allowed_incident_ns))}."
+        )
 
-            if target_resource and expected_svc:
-                res_name = target_resource.split("/")[-1]
-                if not (res_name == expected_svc or res_name.startswith(f"{expected_svc}-") or expected_svc in res_name):
-                    raise PermissionError(
-                        f"Action rejected by SAG: Target resource '{target_resource}' is outside the incident affected service boundary '{expected_svc}'."
-                    )
+    is_node_drain = tool_name is not None and (tool_name == "drain_node" or tool_name.endswith("_drain_node"))
+    if target_resource and expected_svc and not is_node_drain:
+        res_name = _strip_namespace_qualifier(target_resource, namespace or expected_ns)
+        if not (res_name == expected_svc or res_name.startswith(f"{expected_svc}-")):
+            raise PermissionError(
+                f"Action rejected by SAG: Target resource '{target_resource}' is outside the incident affected service boundary '{expected_svc}'."
+            )
 
 
 _redis_client: Optional[Any] = None

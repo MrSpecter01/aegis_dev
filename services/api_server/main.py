@@ -1,9 +1,10 @@
 import asyncio
 import contextlib
 import logging
+import os
 import signal
 import redis
-from typing import Optional
+from typing import Any, Optional
 from fastapi import FastAPI
 from shared.audit.tracker import set_audit_redis_client
 from shared.auth.registry import IdentityRegistry
@@ -122,6 +123,34 @@ async def lifespan(app: FastAPI):
 
 from fastapi.middleware.cors import CORSMiddleware
 
+_KNOWN_DEV_SECRETS = {
+    "aegis-secret-key-dev",
+    "aegis-alertmanager-key-dev",
+}
+
+
+def validate_production_secrets(config: Any) -> None:
+    """Reject missing or known development default secrets when running in production."""
+    env_val = (os.getenv("AEGIS_ENV") or "").strip().lower()
+    if not env_val:
+        sys_obj = getattr(getattr(config, "system", None), "system", None)
+        cfg_env = getattr(sys_obj, "environment", "") if sys_obj is not None else ""
+        env_val = cfg_env.strip().lower() if isinstance(cfg_env, str) else ""
+
+    if env_val != "production":
+        return
+
+    sys_obj = getattr(getattr(config, "system", None), "system", None)
+    api_key_raw = getattr(sys_obj, "api_key", "") if sys_obj is not None else ""
+    api_key = api_key_raw.strip() if isinstance(api_key_raw, str) else ""
+    am_key = (os.getenv("AEGIS_ALERTMANAGER_API_KEY") or "").strip()
+
+    if not api_key or api_key in _KNOWN_DEV_SECRETS or am_key in _KNOWN_DEV_SECRETS:
+        raise RuntimeError(
+            "Production startup blocked: missing or default development API secret detected."
+        )
+
+
 def create_app(
     config_dir: str = None,
     internal_mode: bool = False,
@@ -136,6 +165,7 @@ def create_app(
         registry = shared_app.state.identity_registry
     else:
         config = ConfigManager(config_dir)
+        validate_production_secrets(config)
         app.state.config = config
         registry = IdentityRegistry.from_config(
             getattr(config, "identities", None),

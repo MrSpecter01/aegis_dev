@@ -1,10 +1,13 @@
 import json
-from typing import Any, Dict, List, Optional
+import os
+from typing import Any, Dict, List, Optional, Union
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+from shared.sag.halt import assert_not_globally_halted
 from shared.sag.validator import (
     check_injection,
+    claim_action_execution,
     get_redis_client,
     validate_grace_period,
     validate_incident_scope,
@@ -38,13 +41,22 @@ async def restart_pod(
         validate_k8s_name(namespace, "namespace")
         validate_k8s_name(pod_name, "pod_name")
         r_client = redis_client if redis_client is not None else await get_redis_client()
-        await verify_action_approved(r_client, incident_id, action_id, tool_name="restart_pod")
+        await assert_not_globally_halted(r_client, tool_name="restart_pod")
+        await verify_action_approved(
+            r_client,
+            incident_id,
+            action_id,
+            tool_name="restart_pod",
+            target_resource=pod_name,
+            parameters={"namespace": namespace, "pod_name": pod_name},
+        )
         await validate_incident_scope(r_client, incident_id, namespace=namespace, target_resource=pod_name, tool_name="restart_pod")
     except (ValueError, PermissionError) as exc:
         return {"success": False, "error": str(exc), "isError": True}
 
+    verify_ssl: Union[bool, str] = True
     if not base_url:
-        resolved_url, resolved_headers, _ = resolve_k8s_config()
+        resolved_url, resolved_headers, verify_ssl = resolve_k8s_config()
         base_url = resolved_url
         if headers is None:
             headers = resolved_headers
@@ -53,6 +65,8 @@ async def restart_pod(
 
     async def _execute(c: httpx.AsyncClient) -> Dict[str, Any]:
         try:
+            await assert_not_globally_halted(r_client, tool_name="restart_pod")
+            await claim_action_execution(r_client, incident_id, action_id, tool_name="restart_pod")
             resp = await c.delete(endpoint, headers=headers or {}, timeout=15.0)
             if resp.status_code == 404:
                 # Fallback: check if pod_name was passed as a service or deployment name
@@ -98,6 +112,8 @@ async def restart_pod(
                 "action_id": action_id,
                 "message": f"Pod '{pod_name}' in namespace '{namespace}' deleted successfully (restarting).",
             }
+        except PermissionError as e:
+            return {"success": False, "isError": True, "error": str(e)}
         except httpx.HTTPStatusError as e:
             return {
                 "success": False,
@@ -113,7 +129,7 @@ async def restart_pod(
 
     if client:
         return await _execute(client)
-    async with httpx.AsyncClient(verify=False) as c:
+    async with httpx.AsyncClient(verify=verify_ssl) as c:
         return await _execute(c)
 
 
@@ -138,9 +154,6 @@ async def scale_deployment(
         })
         validate_k8s_name(namespace, "namespace")
         validate_k8s_name(deployment, "deployment")
-        r_client = redis_client if redis_client is not None else await get_redis_client()
-        await verify_action_approved(r_client, incident_id, action_id, tool_name="scale_deployment")
-        await validate_incident_scope(r_client, incident_id, namespace=namespace, target_resource=deployment, tool_name="scale_deployment")
         try:
             cfg = ConfigManager().sag
             tool_policy = cfg.get_tool_policy("scale_deployment")
@@ -149,11 +162,23 @@ async def scale_deployment(
             max_reps = 20
 
         validate_replicas(replicas, max_replicas=max_reps)
+        r_client = redis_client if redis_client is not None else await get_redis_client()
+        await assert_not_globally_halted(r_client, tool_name="scale_deployment")
+        await verify_action_approved(
+            r_client,
+            incident_id,
+            action_id,
+            tool_name="scale_deployment",
+            target_resource=deployment,
+            parameters={"namespace": namespace, "deployment": deployment, "replicas": replicas},
+        )
+        await validate_incident_scope(r_client, incident_id, namespace=namespace, target_resource=deployment, tool_name="scale_deployment")
     except (ValueError, PermissionError) as exc:
         return {"success": False, "error": str(exc), "isError": True}
 
+    verify_ssl: Union[bool, str] = True
     if not base_url:
-        resolved_url, resolved_headers, _ = resolve_k8s_config()
+        resolved_url, resolved_headers, verify_ssl = resolve_k8s_config()
         base_url = resolved_url
         if headers is None:
             headers = resolved_headers
@@ -165,6 +190,8 @@ async def scale_deployment(
 
     async def _execute(c: httpx.AsyncClient) -> Dict[str, Any]:
         try:
+            await assert_not_globally_halted(r_client, tool_name="scale_deployment")
+            await claim_action_execution(r_client, incident_id, action_id, tool_name="scale_deployment")
             resp = await c.patch(endpoint, json=payload, headers=req_headers, timeout=15.0)
             if resp.status_code == 404:
                 return {
@@ -181,6 +208,8 @@ async def scale_deployment(
                 "action_id": action_id,
                 "message": f"Deployment '{deployment}' scaled to {replicas} replicas.",
             }
+        except PermissionError as e:
+            return {"success": False, "isError": True, "error": str(e)}
         except httpx.HTTPStatusError as e:
             return {
                 "success": False,
@@ -196,7 +225,7 @@ async def scale_deployment(
 
     if client:
         return await _execute(client)
-    async with httpx.AsyncClient(verify=False) as c:
+    async with httpx.AsyncClient(verify=verify_ssl) as c:
         return await _execute(c)
 
 
@@ -221,11 +250,19 @@ async def rollback_release(
         })
         validate_k8s_name(namespace, "namespace")
         validate_k8s_name(app, "app")
-        r_client = redis_client if redis_client is not None else await get_redis_client()
-        await verify_action_approved(r_client, incident_id, action_id, tool_name="rollback_deployment")
-        await validate_incident_scope(r_client, incident_id, namespace=namespace, target_resource=app, tool_name="rollback_release")
         if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
             raise ValueError(f"revision must be an integer >= 0, got {revision}")
+        r_client = redis_client if redis_client is not None else await get_redis_client()
+        await assert_not_globally_halted(r_client, tool_name="rollback_release")
+        await verify_action_approved(
+            r_client,
+            incident_id,
+            action_id,
+            tool_name="rollback_deployment",
+            target_resource=app,
+            parameters={"namespace": namespace, "app": app, "revision": revision},
+        )
+        await validate_incident_scope(r_client, incident_id, namespace=namespace, target_resource=app, tool_name="rollback_release")
     except (ValueError, PermissionError) as exc:
         return {"success": False, "error": str(exc), "isError": True}
 
@@ -236,9 +273,14 @@ async def rollback_release(
     if argocd_url:
         endpoint = f"{argocd_url.rstrip('/')}/api/v1/applications/{app}/rollback"
         req_headers = {"Authorization": f"Bearer {argocd_token}"} if argocd_token else {}
+        argocd_verify: Union[bool, str] = not (
+            (os.getenv("ARGOCD_INSECURE_SKIP_TLS_VERIFY") or "").strip().lower() in ("1", "true", "yes")
+        )
 
         async def _execute_argocd(c: httpx.AsyncClient) -> Dict[str, Any]:
             try:
+                await assert_not_globally_halted(r_client, tool_name="rollback_release")
+                await claim_action_execution(r_client, incident_id, action_id, tool_name="rollback_release")
                 resp = await c.post(endpoint, json={"revision": str(revision)}, headers=req_headers, timeout=20.0)
                 resp.raise_for_status()
                 return {
@@ -254,11 +296,12 @@ async def rollback_release(
 
         if client:
             return await _execute_argocd(client)
-        async with httpx.AsyncClient(verify=False) as c:
+        async with httpx.AsyncClient(verify=argocd_verify) as c:
             return await _execute_argocd(c)
 
+    verify_ssl: Union[bool, str] = True
     if not base_url:
-        resolved_url, resolved_headers, _ = resolve_k8s_config()
+        resolved_url, resolved_headers, verify_ssl = resolve_k8s_config()
         base_url = resolved_url
         if headers is None:
             headers = resolved_headers
@@ -317,6 +360,8 @@ async def rollback_release(
                     }
                 }
 
+            await assert_not_globally_halted(r_client, tool_name="rollback_release")
+            await claim_action_execution(r_client, incident_id, action_id, tool_name="rollback_release")
             resp = await c.patch(endpoint, json=patch_payload, headers=req_headers, timeout=15.0)
             if resp.status_code == 404:
                 return {
@@ -339,7 +384,7 @@ async def rollback_release(
 
     if client:
         return await _execute_k8s(client)
-    async with httpx.AsyncClient(verify=False) as c:
+    async with httpx.AsyncClient(verify=verify_ssl) as c:
         return await _execute_k8s(c)
 
 
@@ -368,14 +413,28 @@ async def update_resource_limits(
         validate_k8s_name(namespace, "namespace")
         validate_k8s_name(deployment, "deployment")
         r_client = redis_client if redis_client is not None else await get_redis_client()
-        await verify_action_approved(r_client, incident_id, action_id, tool_name="patch_deployment_resources")
-        await validate_incident_scope(r_client, incident_id, namespace=namespace, target_resource=deployment, tool_name="patch_deployment_resources")
+        await assert_not_globally_halted(r_client, tool_name="update_resource_limits")
         validate_resource_limits(limits)
+        await verify_action_approved(
+            r_client,
+            incident_id,
+            action_id,
+            tool_name="patch_deployment_resources",
+            target_resource=deployment,
+            parameters={
+                "namespace": namespace,
+                "deployment": deployment,
+                "limits": limits,
+                **({"container_name": container_name} if container_name is not None else {}),
+            },
+        )
+        await validate_incident_scope(r_client, incident_id, namespace=namespace, target_resource=deployment, tool_name="patch_deployment_resources")
     except (ValueError, PermissionError) as exc:
         return {"success": False, "error": str(exc), "isError": True}
 
+    verify_ssl: Union[bool, str] = True
     if not base_url:
-        resolved_url, resolved_headers, _ = resolve_k8s_config()
+        resolved_url, resolved_headers, verify_ssl = resolve_k8s_config()
         base_url = resolved_url
         if headers is None:
             headers = resolved_headers
@@ -436,6 +495,8 @@ async def update_resource_limits(
                 }
             }
 
+            await assert_not_globally_halted(r_client, tool_name="update_resource_limits")
+            await claim_action_execution(r_client, incident_id, action_id, tool_name="update_resource_limits")
             resp = await c.patch(endpoint, json=patch_payload, headers=req_headers, timeout=15.0)
             if resp.status_code == 404:
                 return {
@@ -458,7 +519,7 @@ async def update_resource_limits(
 
     if client:
         return await _execute(client)
-    async with httpx.AsyncClient(verify=False) as c:
+    async with httpx.AsyncClient(verify=verify_ssl) as c:
         return await _execute(c)
 
 
@@ -480,15 +541,24 @@ async def drain_node(
             "action_id": action_id,
         })
         validate_k8s_name(node, "node")
-        r_client = redis_client if redis_client is not None else await get_redis_client()
-        await verify_action_approved(r_client, incident_id, action_id, tool_name="drain_node")
-        await validate_incident_scope(r_client, incident_id, namespace=None, target_resource=node, tool_name="drain_node")
         validate_grace_period(grace_period_seconds, min_seconds=60, max_seconds=600)
+        r_client = redis_client if redis_client is not None else await get_redis_client()
+        await assert_not_globally_halted(r_client, tool_name="drain_node")
+        await verify_action_approved(
+            r_client,
+            incident_id,
+            action_id,
+            tool_name="drain_node",
+            target_resource=node,
+            parameters={"node": node, "grace_period_seconds": grace_period_seconds},
+        )
+        await validate_incident_scope(r_client, incident_id, namespace=None, target_resource=node, tool_name="drain_node")
     except (ValueError, PermissionError) as exc:
         return {"success": False, "error": str(exc), "isError": True}
 
+    verify_ssl: Union[bool, str] = True
     if not base_url:
-        resolved_url, resolved_headers, _ = resolve_k8s_config()
+        resolved_url, resolved_headers, verify_ssl = resolve_k8s_config()
         base_url = resolved_url
         if headers is None:
             headers = resolved_headers
@@ -501,6 +571,8 @@ async def drain_node(
     async def _execute(c: httpx.AsyncClient) -> Dict[str, Any]:
         try:
             # 1. Cordon the node
+            await assert_not_globally_halted(r_client, tool_name="drain_node")
+            await claim_action_execution(r_client, incident_id, action_id, tool_name="drain_node")
             c_resp = await c.patch(cordon_endpoint, json=cordon_payload, headers=req_headers, timeout=15.0)
             if c_resp.status_code == 404:
                 return {"success": False, "isError": True, "error": f"Node '{node}' not found."}
@@ -540,7 +612,7 @@ async def drain_node(
 
     if client:
         return await _execute(client)
-    async with httpx.AsyncClient(verify=False) as c:
+    async with httpx.AsyncClient(verify=verify_ssl) as c:
         return await _execute(c)
 
 

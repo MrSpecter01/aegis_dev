@@ -576,7 +576,9 @@ async def seed_qdrant_runbooks(
 
     own_client = False
     if client is None:
-        client = httpx.AsyncClient()
+        from shared.auth.registry import get_qdrant_auth_headers
+        q_headers = get_qdrant_auth_headers(getattr(sys_cfg.qdrant, "api_key", None))
+        client = httpx.AsyncClient(headers=q_headers)
         own_client = True
 
     try:

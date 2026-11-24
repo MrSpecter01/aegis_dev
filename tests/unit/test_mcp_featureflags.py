@@ -29,14 +29,54 @@ SAMPLE_FLAGD_CONFIG = {
 @pytest.fixture
 def mock_approved_redis():
     mock = AsyncMock()
-    mock.get.return_value = json.dumps({"status": "approved", "action_id": "act-flag-01"})
+    action_record = {
+        "status": "approved",
+        "action_id": "act-flag-01",
+        "proposal": {
+            "actions": [
+                {
+                    "tool_name": "toggle_feature_flag",
+                    "target_resource": "cartFailure",
+                    "parameters": {
+                        "flag_name": "cartFailure",
+                        "enabled": False,
+                        "environment": "otel-demo",
+                    },
+                }
+            ]
+        },
+    }
+    state_record = {
+        "incident_id": "inc-1",
+        "affected_namespace": "boutique",
+        "affected_service": "cartservice",
+    }
+
+    async def _get(key: str):
+        if key == "system:status:paused":
+            return None
+        if key == "incident:inc-1:state":
+            return json.dumps(state_record)
+        if key == "incident:inc-1:action:act-flag-01":
+            return json.dumps(action_record)
+        return None
+
+    mock.get.side_effect = _get
     return mock
 
 
 @pytest.fixture
 def mock_unapproved_redis():
     mock = AsyncMock()
-    mock.get.return_value = json.dumps({"status": "pending", "action_id": "act-flag-01"})
+
+    async def _get(key: str):
+        if key == "system:status:paused":
+            return None
+        if key == "incident:inc-1:action:act-flag-01":
+            return json.dumps({"status": "pending", "action_id": "act-flag-01"})
+        return None
+
+    mock.get.side_effect = _get
     return mock
 
 

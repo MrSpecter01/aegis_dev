@@ -3,6 +3,7 @@ from typing import List
 from mcp.server.fastmcp import FastMCP
 from starlette.responses import JSONResponse
 
+from services.mcp.auth import wrap_mcp_with_auth
 from services.mcp.tools import (
     prometheus,
     loki,
@@ -61,7 +62,7 @@ def create_unified_mcp(host: str = "0.0.0.0", port: int = 9000) -> FastMCP:
             status_code=200,
         )
 
-    return app
+    return wrap_mcp_with_auth(app)
 
 
 from shared.config.loader import ConfigManager

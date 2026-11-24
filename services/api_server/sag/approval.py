@@ -1,11 +1,65 @@
 import asyncio
 from datetime import datetime, timezone, timedelta
+import inspect
 import json
+import logging
+import threading
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+import redis
 
 from shared.config.loader import ConfigManager
 from shared.models.actions import ActionProposal, ApprovalRequest
+from shared.sag.validator import is_record_expired
+
+logger = logging.getLogger("aegis.sag.approval")
+_DECISION_LOCK = threading.Lock()
+
+
+def _has_usable_pttl(redis_client: Any) -> bool:
+    """Return True if redis_client supports PTTL without crashing on uninitialized redis.Redis subclasses."""
+    if getattr(redis_client, "connection_pool", None) is not None:
+        return True
+    if not isinstance(redis_client, redis.Redis):
+        return callable(getattr(redis_client, "pttl", None))
+    return type(redis_client).pttl is not redis.Redis.pttl
+
+
+def _set_preserving_ttl_sync(redis_client: Any, key: str, value: str, fallback_key: Optional[str] = None) -> None:
+    """Write a key while preserving any existing positive TTL."""
+    if _has_usable_pttl(redis_client):
+        pttl = redis_client.pttl(key)
+        if (not isinstance(pttl, int) or pttl <= 0) and fallback_key:
+            pttl = redis_client.pttl(fallback_key)
+        if isinstance(pttl, int) and pttl > 0:
+            redis_client.set(key, value, px=pttl)
+            return
+        redis_client.set(key, value)
+        return
+
+    exp = getattr(redis_client, "expirations", {}).get(key)
+    if not exp and fallback_key:
+        exp = getattr(redis_client, "expirations", {}).get(fallback_key)
+    if isinstance(exp, int) and exp > 0:
+        redis_client.set(key, value, ex=exp)
+    else:
+        redis_client.set(key, value)
+
+
+async def _set_preserving_ttl_async(redis_client: Any, key: str, value: str, fallback_key: Optional[str] = None) -> None:
+    """Async-safe write that preserves any existing positive TTL."""
+    set_fn = getattr(redis_client, "set", None)
+    if asyncio.iscoroutinefunction(set_fn):
+        if _has_usable_pttl(redis_client):
+            pttl_res = redis_client.pttl(key)
+            pttl = await pttl_res if inspect.isawaitable(pttl_res) else pttl_res
+            if isinstance(pttl, int) and pttl > 0:
+                await redis_client.set(key, value, px=pttl)
+                return
+        await redis_client.set(key, value)
+    else:
+        await asyncio.to_thread(_set_preserving_ttl_sync, redis_client, key, value, fallback_key)
 
 
 async def emit_approval_request(
@@ -151,10 +205,7 @@ async def handle_approval_timeout(
         record["timeout_at"] = datetime.now(timezone.utc).isoformat()
         updated_json = json.dumps(record)
 
-        if asyncio.iscoroutinefunction(getattr(redis_client, "set", None)):
-            await redis_client.set(primary_key, updated_json)
-        else:
-            redis_client.set(primary_key, updated_json)
+        await _set_preserving_ttl_async(redis_client, primary_key, updated_json)
 
         # Trigger state machine escalate transition
         try:
@@ -341,10 +392,7 @@ async def rearm_pending_approval_timers(redis_client: Any) -> int:
                         record["status"] = "timed_out"
                         record["timeout_at"] = now.isoformat()
                         updated_json = json.dumps(record)
-                        if asyncio.iscoroutinefunction(getattr(redis_client, "set", None)):
-                            await redis_client.set(primary_key, updated_json)
-                        else:
-                            redis_client.set(primary_key, updated_json)
+                        await _set_preserving_ttl_async(redis_client, primary_key, updated_json)
                         try:
                             from services.api_server.state_machine import load_machine
                             machine = load_machine(incident_id, redis_client)
@@ -367,3 +415,205 @@ async def rearm_pending_approval_timers(redis_client: Any) -> int:
     return rearmed_count
 
 
+
+
+def _apply_decision_transition(
+    raw: Any,
+    action_id: str,
+    decision: str,
+    actor: str,
+    actor_meta: Dict[str, Any],
+    channel: str,
+    reason: Optional[str] = None,
+    instruction: Optional[str] = None,
+) -> Tuple[str, Optional[Dict[str, Any]], str]:
+    """Validate and apply an approval/denial/steer transition in-memory."""
+    if not raw:
+        return "not_found", None, f"Action proposal '{action_id}' not found"
+
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8")
+
+    try:
+        record = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    except Exception as exc:
+        return "corrupt", None, f"Corrupt action record in store: {exc}"
+
+    if not isinstance(record, dict):
+        return "corrupt", None, "Corrupt action record in store: expected JSON object"
+
+    current_status = record.get("status")
+    non_overridable = {"steered", "timed_out", "expired", "cancelled"}
+    if (
+        current_status == "denied"
+        or (current_status == "approved" and decision == "approved")
+        or (current_status in non_overridable and decision != "denied")
+    ):
+        return (
+            "conflict",
+            record,
+            f"Action '{action_id}' has already been decided: '{current_status}'",
+        )
+
+    if decision == "approved":
+        expired, exp_reason = is_record_expired(record)
+        if expired:
+            return "expired", record, f"Action '{action_id}' has expired: {exp_reason}"
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    updated = dict(record)
+    updated["status"] = "steered" if decision == "steer" else decision
+    updated["decided_by"] = actor
+    updated["decided_by_meta"] = actor_meta
+    if actor_meta.get("key_id"):
+        updated["auth_key_id"] = actor_meta["key_id"]
+    updated["channel"] = channel
+    updated["decided_at"] = now_iso
+    if reason:
+        updated["reason"] = reason
+    if instruction:
+        updated["instruction"] = instruction
+    return "ok", updated, ""
+
+
+def atomic_decide_action(
+    redis_client: Any,
+    incident_id: str,
+    action_id: str,
+    decision: str,
+    actor: str,
+    actor_meta: Dict[str, Any],
+    channel: str,
+    reason: Optional[str] = None,
+    instruction: Optional[str] = None,
+) -> Tuple[str, Optional[Dict[str, Any]], str]:
+    """Atomically validate and persist an approval decision while preserving TTL.
+
+    Uses Redis WATCH/MULTI optimistic CAS on real Redis clients and a thread lock
+    fallback on in-memory fake/mock Redis clients.
+    """
+    if redis_client is None:
+        return "not_found", None, f"Action proposal '{action_id}' not found"
+
+    action_key = f"incident:{incident_id}:action:{action_id}"
+    alias_key = f"incident:{incident_id}:action"
+    approved_set_key = f"incident:{incident_id}:approved_actions"
+
+    has_pool = getattr(redis_client, "connection_pool", None) is not None
+    if has_pool:
+        for _attempt in range(8):
+            try:
+                with redis_client.pipeline() as pipe:
+                    pipe.watch(action_key)
+                    raw = pipe.get(action_key)
+                    outcome, updated, detail = _apply_decision_transition(
+                        raw,
+                        action_id=action_id,
+                        decision=decision,
+                        actor=actor,
+                        actor_meta=actor_meta,
+                        channel=channel,
+                        reason=reason,
+                        instruction=instruction,
+                    )
+                    if outcome != "ok" or updated is None:
+                        pipe.unwatch()
+                        return outcome, updated, detail
+
+                    pttl = pipe.pttl(action_key)
+                    raw_to_save = json.dumps(updated)
+                    pipe.multi()
+                    if isinstance(pttl, int) and pttl > 0:
+                        pipe.set(action_key, raw_to_save, px=pttl)
+                        pipe.set(alias_key, raw_to_save, px=pttl)
+                    else:
+                        pipe.set(action_key, raw_to_save)
+                        pipe.set(alias_key, raw_to_save)
+
+                    if decision == "approved":
+                        pipe.sadd(approved_set_key, action_id)
+                    elif decision in ("denied", "steer", "cancelled"):
+                        pipe.srem(approved_set_key, action_id)
+
+                    pipe.execute()
+                    return "ok", updated, ""
+            except redis.WatchError:
+                continue
+        return "conflict", None, f"Concurrent decision conflict for action '{action_id}'"
+
+    with _DECISION_LOCK:
+        raw = redis_client.get(action_key)
+        outcome, updated, detail = _apply_decision_transition(
+            raw,
+            action_id=action_id,
+            decision=decision,
+            actor=actor,
+            actor_meta=actor_meta,
+            channel=channel,
+            reason=reason,
+            instruction=instruction,
+        )
+        if outcome != "ok" or updated is None:
+            return outcome, updated, detail
+
+        raw_to_save = json.dumps(updated)
+        _set_preserving_ttl_sync(redis_client, action_key, raw_to_save)
+        _set_preserving_ttl_sync(redis_client, alias_key, raw_to_save, fallback_key=action_key)
+        if decision == "approved" and hasattr(redis_client, "sadd"):
+            redis_client.sadd(approved_set_key, action_id)
+        elif decision in ("denied", "steer", "cancelled") and hasattr(redis_client, "srem"):
+            redis_client.srem(approved_set_key, action_id)
+        return "ok", updated, ""
+
+
+def cancel_active_action_on_drop(
+    redis_client: Any,
+    incident_id: str,
+    reason: str,
+) -> None:
+    """Cancel pending/approved action on incident drop without overriding denied actions."""
+    if redis_client is None:
+        return
+    alias_key = f"incident:{incident_id}:action"
+    approved_set_key = f"incident:{incident_id}:approved_actions"
+
+    with _DECISION_LOCK:
+        raw_act = redis_client.get(alias_key)
+        if not raw_act:
+            return
+        if isinstance(raw_act, (bytes, bytearray)):
+            raw_act = raw_act.decode("utf-8")
+        try:
+            act_data = json.loads(raw_act) if isinstance(raw_act, str) else dict(raw_act)
+        except Exception:
+            return
+        if not isinstance(act_data, dict):
+            return
+        if act_data.get("status") not in ("pending", "approved"):
+            return
+
+        act_id = act_data.get("action_id")
+        act_key = f"incident:{incident_id}:action:{act_id}" if act_id else None
+        if act_key:
+            raw_primary = redis_client.get(act_key)
+            if raw_primary:
+                if isinstance(raw_primary, (bytes, bytearray)):
+                    raw_primary = raw_primary.decode("utf-8")
+                try:
+                    primary_data = json.loads(raw_primary) if isinstance(raw_primary, str) else dict(raw_primary)
+                    if isinstance(primary_data, dict) and primary_data.get("status") not in ("pending", "approved"):
+                        return
+                    if isinstance(primary_data, dict):
+                        act_data = primary_data
+                except Exception:
+                    pass
+
+        act_data["status"] = "cancelled"
+        act_data["cancelled_at"] = datetime.now(timezone.utc).isoformat()
+        act_data["reason"] = f"Incident dropped: {reason}"
+        saved = json.dumps(act_data)
+        _set_preserving_ttl_sync(redis_client, alias_key, saved, fallback_key=act_key)
+        if act_key:
+            _set_preserving_ttl_sync(redis_client, act_key, saved, fallback_key=alias_key)
+            if hasattr(redis_client, "srem"):
+                redis_client.srem(approved_set_key, act_id)

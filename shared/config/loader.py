@@ -3,6 +3,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Optional, Union
+from urllib.parse import quote, urlparse, urlunparse
 from dotenv import load_dotenv
 import yaml
 
@@ -61,8 +62,23 @@ def load_system_config(config_path: Optional[Union[str, Path]] = None) -> System
     # Environment variable overrides
     if os.getenv("REDIS_URL"):
         config.redis.url = os.environ["REDIS_URL"]
+    redis_pw = (os.getenv("REDIS_PASSWORD") or "").strip()
+    if redis_pw:
+        config.redis.password = redis_pw
+        parsed_redis = urlparse(config.redis.url)
+        if parsed_redis.password is None and parsed_redis.hostname:
+            host_part = parsed_redis.hostname
+            if ":" in host_part and not host_part.startswith("["):
+                host_part = f"[{host_part}]"
+            port_part = f":{parsed_redis.port}" if parsed_redis.port else ""
+            user_part = quote(parsed_redis.username, safe="") if parsed_redis.username else ""
+            new_netloc = f"{user_part}:{quote(redis_pw, safe='')}@{host_part}{port_part}"
+            config.redis.url = urlunparse(parsed_redis._replace(netloc=new_netloc))
     if os.getenv("QDRANT_URL"):
         config.qdrant.url = os.environ["QDRANT_URL"]
+    qdrant_key = (os.getenv("QDRANT_API_KEY") or "").strip()
+    if qdrant_key:
+        config.qdrant.api_key = qdrant_key
     if os.getenv("OLLAMA_URL"):
         config.ollama.url = os.environ["OLLAMA_URL"]
     if os.getenv("TELEGRAM_ENABLED"):

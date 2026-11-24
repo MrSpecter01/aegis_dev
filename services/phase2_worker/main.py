@@ -25,6 +25,7 @@ from shared.audit.tracker import (
     set_audit_redis_client,
 )
 from shared.config.loader import get_config
+from shared.sag.halt import check_global_halt
 from shared.versioning import RUNBOOKS_META_KEY, read_meta
 
 logging.basicConfig(
@@ -49,7 +50,7 @@ class Phase2WorkerService:
         graph: Optional[Any] = None,
     ):
         self.config = get_config()
-        redis_url = os.getenv("REDIS_URL") or self.config.system.redis.url
+        redis_url = self.config.system.redis.url
         self.redis = redis_client or redis.from_url(redis_url, decode_responses=True)
         set_audit_redis_client(self.redis)
         self.api_url = (
@@ -415,16 +416,11 @@ class Phase2WorkerService:
 
         while self.running:
             try:
-                # Check system emergency brake offloaded from event loop
-                raw_pause = await asyncio.to_thread(self.redis.get, "system:status:paused")
-                if raw_pause:
-                    try:
-                        pdata = json.loads(raw_pause) if isinstance(raw_pause, str) else json.loads(raw_pause.decode("utf-8"))
-                        if pdata.get("paused"):
-                            await asyncio.sleep(2.0)
-                            continue
-                    except Exception:
-                        pass
+                # Check system emergency brake offloaded from event loop (fail-closed)
+                paused, _reason, _unavail, _details = await check_global_halt(self.redis)
+                if paused:
+                    await asyncio.sleep(2.0)
+                    continue
 
                 entries = await asyncio.to_thread(
                     self.redis.xreadgroup,

@@ -3,11 +3,12 @@ import uuid
 from typing import Any, Dict, Optional, Set
 
 from shared.sag.check_approval import check_approval_status
+from shared.sag.halt import check_global_halt
 from shared.sag.validator import check_injection
 from shared.harness.mcp import MCPClient
 from shared.models.enums import IncidentState
 from shared.models.ledger import LedgerEntry
-from shared.ledger.writer import append_ledger_entry
+from shared.ledger.writer import append_ledger_entry, append_ledger_entry_async
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,32 @@ class SAGGuard:
             # Audit log recording failure should not mask the security block
             logger.warning("Failed to record blocked entry to ledger for incident %s: %s", incident_id, exc, exc_info=True)
 
+    async def _record_blocked_to_ledger_async(
+        self,
+        incident_id: str,
+        tool_name: str,
+        action_id: str,
+        reason: str,
+    ) -> None:
+        """Await-safe write of block event into the incident ledger."""
+        try:
+            entry = LedgerEntry(
+                entry_id=f"led-sag-block-{uuid.uuid4().hex[:8]}",
+                incident_id=incident_id,
+                state=IncidentState.AWAITING_APPROVAL,
+                event_type="sag_pretooluse_blocked",
+                source="sag_guard",
+                details={
+                    "tool": tool_name,
+                    "action_id": action_id,
+                    "reason": reason,
+                    "action": "dispatch_aborted",
+                },
+            )
+            await append_ledger_entry_async(self.redis_client, incident_id, entry)
+        except Exception as exc:
+            logger.warning("Failed to record blocked entry to ledger for incident %s: %s", incident_id, exc, exc_info=True)
+
     async def pre_tool_call(
         self,
         tool_name: str,
@@ -100,26 +127,11 @@ class SAGGuard:
                 f"Write tool '{tool_name}' requires both 'incident_id' and 'action_id' for SAG authorization."
             )
 
-        # Global system emergency brake check
-        if self.redis_client is not None:
-            try:
-                import asyncio, json
-                raw_sys = await self.redis_client.get("system:status:paused") if asyncio.iscoroutinefunction(getattr(self.redis_client, "get", None)) else self.redis_client.get("system:status:paused")
-                if raw_sys:
-                    if isinstance(raw_sys, (bytes, bytearray)):
-                        raw_sys = raw_sys.decode("utf-8")
-                    sys_obj = json.loads(raw_sys)
-                    if sys_obj.get("paused"):
-                        reason = sys_obj.get("reason", "Global system pause active")
-                        try:
-                            self._record_blocked_to_ledger(inc_id, tool_name, act_id, f"Global system pause active: {reason}")
-                        except Exception as exc:
-                            logger.warning("Failed to record global pause block to ledger: %s", exc, exc_info=True)
-                        raise SAGActionBlockedError(f"System is in global standby. Write tool '{tool_name}' blocked: {reason}")
-            except SAGActionBlockedError:
-                raise
-            except Exception as exc:
-                logger.warning("Failed to verify global pause status in SAG guard: %s", exc, exc_info=True)
+        # Global system emergency brake check (fail-closed)
+        paused, reason, _unavail, _details = await check_global_halt(self.redis_client)
+        if paused:
+            await self._record_blocked_to_ledger_async(inc_id, tool_name, act_id, f"Global system pause active: {reason}")
+            raise SAGActionBlockedError(f"System is in global standby. Write tool '{tool_name}' blocked: {reason}")
 
         # 3. Check Redis approval status
         status_code = await check_approval_status(self.redis_client, inc_id, act_id, tool_name=tool_name)
@@ -129,7 +141,7 @@ class SAGGuard:
             return
         elif status_code == 1:
             # Denied or blocked
-            self._record_blocked_to_ledger(
+            await self._record_blocked_to_ledger_async(
                 incident_id=inc_id,
                 tool_name=tool_name,
                 action_id=act_id,
@@ -140,7 +152,7 @@ class SAGGuard:
             )
         else:
             # Pending (2) or missing
-            self._record_blocked_to_ledger(
+            await self._record_blocked_to_ledger_async(
                 incident_id=inc_id,
                 tool_name=tool_name,
                 action_id=act_id,

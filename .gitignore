@@ -73,3 +73,5 @@ deploy/otel-demo-values*.yaml
 scripts/*
 !scripts/seed_runbooks.py
 !scripts/setup_test_cluster.ps1
+
+review*.md

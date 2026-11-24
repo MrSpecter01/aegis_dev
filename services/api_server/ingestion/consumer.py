@@ -43,38 +43,6 @@ def _delivery_count(redis_client: Any, stream_key: str, group_name: str, msg_id:
     return 1
 
 
-def _extract_ingest_meta(data: dict) -> Optional[dict]:
-    """Decode optional webhook caller attribution metadata from raw stream fields."""
-    def _val(key: str) -> Optional[str]:
-        raw = data.get(key)
-        if raw is None:
-            raw = data.get(key.encode("utf-8"))
-        if isinstance(raw, (bytes, bytearray)):
-            raw = raw.decode("utf-8", errors="replace")
-        cleaned = str(raw).strip() if raw is not None else ""
-        return cleaned or None
-
-    ingested_by = _val("ingested_by")
-    if not ingested_by:
-        return None
-    return {
-        "ingested_by": ingested_by,
-        "ingested_by_id": _val("ingested_by_id"),
-        "ingested_entity_type": _val("ingested_entity_type"),
-        "ingested_key_id": _val("ingested_key_id"),
-    }
-
-
-async def run_alert_consumer(
-    redis_client: Any,
-    config: SystemConfig,
-    topology_store: Optional[TopologyStore] = None,
-    run_once: bool = False,
-) -> None:
-    """
-    Background worker consuming raw alerts from Redis Stream 'stream:alert:raw'.
-    Deduplicates, groups, and enriches via AlertCorrelator.
-    """
 def _init_consumer_group(redis_client: Any, stream_key: str, group_name: str) -> None:
     """Ensure consumer group exists on the stream, creating the stream if needed."""
     if hasattr(redis_client, "xgroup_create"):

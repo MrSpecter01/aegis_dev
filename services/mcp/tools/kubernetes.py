@@ -2,7 +2,7 @@ import logging
 import os
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 import httpx
 import yaml
 from mcp.server.fastmcp import FastMCP
@@ -34,9 +34,37 @@ def validate_label_selector(selector: str) -> None:
         raise ValueError(f"Invalid characters in label_selector: '{selector}'")
 
 
-def resolve_k8s_config() -> Tuple[str, Dict[str, str], bool]:
+def _resolve_tls_verify(
+    kubeconfig_cluster: Optional[Dict[str, Any]] = None,
+    in_cluster: bool = False,
+) -> Union[bool, str]:
+    """Resolve TLS verification setting (default True; insecure requires explicit opt-in)."""
+    insecure_env = (os.getenv("KUBERNETES_INSECURE_SKIP_TLS_VERIFY") or "").strip().lower()
+    if insecure_env in ("1", "true", "yes"):
+        return False
+
+    ca_env = (os.getenv("KUBERNETES_CA_CERT") or "").strip()
+    if ca_env:
+        return ca_env
+
+    if kubeconfig_cluster:
+        if kubeconfig_cluster.get("insecure-skip-tls-verify") is True:
+            return False
+        ca_file = kubeconfig_cluster.get("certificate-authority")
+        if ca_file:
+            return str(ca_file)
+
+    if in_cluster:
+        ca_path = Path("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
+        if ca_path.exists():
+            return str(ca_path)
+
+    return True
+
+
+def resolve_k8s_config() -> Tuple[str, Dict[str, str], Union[bool, str]]:
     """
-    Resolve Kubernetes API endpoint, headers, and verify_ssl flag.
+    Resolve Kubernetes API endpoint, headers, and verify_ssl flag/CA path.
     Supports system config mcp_endpoints, KUBECONFIG file, or in-cluster token.
     """
     config = ConfigManager()
@@ -46,7 +74,7 @@ def resolve_k8s_config() -> Tuple[str, Dict[str, str], bool]:
         headers = {}
         if mcp_endpoints.kubernetes_token:
             headers["Authorization"] = f"Bearer {mcp_endpoints.kubernetes_token}"
-        return mcp_endpoints.kubernetes_url.rstrip("/"), headers, False
+        return mcp_endpoints.kubernetes_url.rstrip("/"), headers, _resolve_tls_verify()
 
     # Check kubeconfig file path
     kubeconfig_path = mcp_endpoints.kubeconfig_path or os.getenv("KUBECONFIG")
@@ -79,7 +107,7 @@ def resolve_k8s_config() -> Tuple[str, Dict[str, str], bool]:
             if "token" in user:
                 headers["Authorization"] = f"Bearer {user['token']}"
 
-            return server.rstrip("/"), headers, False
+            return server.rstrip("/"), headers, _resolve_tls_verify(kubeconfig_cluster=cluster)
         except Exception as exc:
             logger.warning("Could not parse kubeconfig at %s: %s", kubeconfig_path, exc)
 
@@ -87,10 +115,10 @@ def resolve_k8s_config() -> Tuple[str, Dict[str, str], bool]:
     in_cluster_token_path = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
     if in_cluster_token_path.exists():
         token = in_cluster_token_path.read_text(encoding="utf-8").strip()
-        return "https://kubernetes.default.svc", {"Authorization": f"Bearer {token}"}, False
+        return "https://kubernetes.default.svc", {"Authorization": f"Bearer {token}"}, _resolve_tls_verify(in_cluster=True)
 
     # Default fallback
-    return "http://localhost:8001", {}, False
+    return "http://localhost:8001", {}, _resolve_tls_verify()
 
 
 async def k8s_get_events(
@@ -105,8 +133,9 @@ async def k8s_get_events(
     if resource:
         validate_k8s_name(resource, "resource")
 
+    verify_ssl: Union[bool, str] = True
     if not base_url:
-        resolved_url, resolved_headers, _ = resolve_k8s_config()
+        resolved_url, resolved_headers, verify_ssl = resolve_k8s_config()
         base_url = resolved_url
         if headers is None:
             headers = resolved_headers
@@ -159,7 +188,7 @@ async def k8s_get_events(
 
     if client:
         return await _execute(client)
-    async with httpx.AsyncClient(verify=False) as new_client:
+    async with httpx.AsyncClient(verify=verify_ssl) as new_client:
         return await _execute(new_client)
 
 
@@ -174,8 +203,9 @@ async def k8s_get_pod_status(
     validate_k8s_name(namespace, "namespace")
     validate_label_selector(label_selector)
 
+    verify_ssl: Union[bool, str] = True
     if not base_url:
-        resolved_url, resolved_headers, _ = resolve_k8s_config()
+        resolved_url, resolved_headers, verify_ssl = resolve_k8s_config()
         base_url = resolved_url
         if headers is None:
             headers = resolved_headers
@@ -238,7 +268,7 @@ async def k8s_get_pod_status(
 
     if client:
         return await _execute(client)
-    async with httpx.AsyncClient(verify=False) as new_client:
+    async with httpx.AsyncClient(verify=verify_ssl) as new_client:
         return await _execute(new_client)
 
 
@@ -251,8 +281,9 @@ async def k8s_get_node_metrics(
     """Retrieve node metrics (CPU and Memory usage) via metrics.k8s.io."""
     validate_k8s_name(node, "node")
 
+    verify_ssl: Union[bool, str] = True
     if not base_url:
-        resolved_url, resolved_headers, _ = resolve_k8s_config()
+        resolved_url, resolved_headers, verify_ssl = resolve_k8s_config()
         base_url = resolved_url
         if headers is None:
             headers = resolved_headers
@@ -290,7 +321,7 @@ async def k8s_get_node_metrics(
 
     if client:
         return await _execute(client)
-    async with httpx.AsyncClient(verify=False) as new_client:
+    async with httpx.AsyncClient(verify=verify_ssl) as new_client:
         return await _execute(new_client)
 
 
@@ -305,8 +336,9 @@ async def k8s_get_configmap_diff(
     validate_k8s_name(namespace, "namespace")
     validate_k8s_name(name, "name")
 
+    verify_ssl: Union[bool, str] = True
     if not base_url:
-        resolved_url, resolved_headers, _ = resolve_k8s_config()
+        resolved_url, resolved_headers, verify_ssl = resolve_k8s_config()
         base_url = resolved_url
         if headers is None:
             headers = resolved_headers
@@ -347,7 +379,7 @@ async def k8s_get_configmap_diff(
 
     if client:
         return await _execute(client)
-    async with httpx.AsyncClient(verify=False) as new_client:
+    async with httpx.AsyncClient(verify=verify_ssl) as new_client:
         return await _execute(new_client)
 
 
@@ -362,8 +394,9 @@ async def k8s_get_pod_diagnostics(
     validate_k8s_name(namespace, "namespace")
     validate_k8s_name(service_or_pod, "service_or_pod")
 
+    verify_ssl: Union[bool, str] = True
     if not base_url:
-        resolved_url, resolved_headers, _ = resolve_k8s_config()
+        resolved_url, resolved_headers, verify_ssl = resolve_k8s_config()
         base_url = resolved_url
         if headers is None:
             headers = resolved_headers
@@ -481,7 +514,7 @@ async def k8s_get_pod_diagnostics(
 
     if client:
         return await _execute(client)
-    async with httpx.AsyncClient(verify=False) as new_client:
+    async with httpx.AsyncClient(verify=verify_ssl) as new_client:
         return await _execute(new_client)
 
 
