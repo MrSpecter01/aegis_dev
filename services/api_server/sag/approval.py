@@ -113,6 +113,7 @@ async def emit_approval_request(
         "proposal": action_proposal.model_dump(mode="json"),
         "runbook_citations": [c.model_dump(mode="json") for c in action_proposal.runbook_citations],
         "expires_at": expires_at.isoformat(),
+        "expires_at_epoch": expires_at.timestamp(),
         "timeout_seconds": timeout_seconds,
         "created_at": now_iso,
     }

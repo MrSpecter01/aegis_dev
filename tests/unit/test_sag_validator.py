@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import json
 import pytest
 from unittest.mock import AsyncMock
@@ -190,6 +191,7 @@ async def test_verify_action_approved_success():
         "action_id": "act-001",
         "status": "approved",
         "actor": "user@example.com",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
     }
     mock_redis.get.return_value = json.dumps(record_data)
 
@@ -245,6 +247,7 @@ async def test_write_tool_rejects_tool_not_in_proposal():
         "action_id": "act-001",
         "status": "approved",
         "actor": "user@example.com",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
         "proposal": {
             "actions": [
                 {"tool_name": "restart_pod"}

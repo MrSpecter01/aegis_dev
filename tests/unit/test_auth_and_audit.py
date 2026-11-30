@@ -1,5 +1,6 @@
 """Unit tests for multi-entity API keys, dual-port auth, Telegram attribution, audit logging, and history cap."""
 
+from datetime import datetime, timedelta, timezone
 import json
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -211,6 +212,7 @@ def test_dashboard_binds_authoritative_username_and_telegram_maps_user_without_h
                 "action_id": act_id,
                 "incident_id": inc_id,
                 "status": "pending",
+                "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
                 "proposal": {"confidence": 0.9, "actions": [{"tool_name": "restart_pod", "parameters": {}}]},
             }),
         )

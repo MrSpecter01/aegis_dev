@@ -138,6 +138,7 @@ async def test_k8s_write_blocks_when_halt_activates_before_http_mutation():
     action_record = {
         "status": "approved",
         "action_id": "act-race",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
         "proposal": {
             "actions": [
                 {
@@ -227,8 +228,14 @@ async def test_check_approval_status_empty_tools_and_expired_rejected():
 async def test_verify_action_approved_empty_tools_expired_and_binding_mismatch():
     mock_redis = AsyncMock()
 
+    future = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+
     # Empty tool list
-    mock_redis.get.return_value = json.dumps({"status": "approved", "action_id": "act-1"})
+    mock_redis.get.return_value = json.dumps({
+        "status": "approved",
+        "action_id": "act-1",
+        "expires_at": future,
+    })
     with pytest.raises(PermissionError, match="no authorized tools bound"):
         await verify_action_approved(mock_redis, "inc-1", "act-1", tool_name="restart_pod")
 
@@ -244,7 +251,6 @@ async def test_verify_action_approved_empty_tools_expired_and_binding_mismatch()
         await verify_action_approved(mock_redis, "inc-1", "act-1", tool_name="restart_pod")
 
     # Parameter tampering (approved replicas=3, requested replicas=10)
-    future = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
     mock_redis.get.return_value = json.dumps({
         "status": "approved",
         "action_id": "act-1",
@@ -317,6 +323,7 @@ async def test_toggle_feature_flag_enforces_incident_scope():
     action_record = {
         "status": "approved",
         "action_id": "act-ff",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
         "proposal": {
             "actions": [
                 {
@@ -584,6 +591,7 @@ async def test_restart_pod_replay_blocked_and_failed_validation_does_not_burn_cl
         json.dumps({
             "action_id": act_id,
             "status": "approved",
+            "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
             "proposal": {
                 "actions": [
                     {

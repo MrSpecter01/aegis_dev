@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import json
 import httpx
 import pytest
@@ -32,6 +33,7 @@ def mock_approved_redis():
     action_record = {
         "status": "approved",
         "action_id": "act-flag-01",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
         "proposal": {
             "actions": [
                 {

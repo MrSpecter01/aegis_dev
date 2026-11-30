@@ -7,7 +7,6 @@ from mcp.server.fastmcp import FastMCP
 from shared.sag.halt import assert_not_globally_halted
 from shared.sag.validator import (
     check_injection,
-    claim_action_execution,
     get_redis_client,
     validate_grace_period,
     validate_incident_scope,
@@ -15,6 +14,7 @@ from shared.sag.validator import (
     validate_replicas,
     validate_resource_limits,
     verify_action_approved,
+    verify_and_claim_action_execution,
 )
 from services.mcp.tools.kubernetes import resolve_k8s_config
 from shared.config.loader import ConfigManager
@@ -65,8 +65,14 @@ async def restart_pod(
 
     async def _execute(c: httpx.AsyncClient) -> Dict[str, Any]:
         try:
-            await assert_not_globally_halted(r_client, tool_name="restart_pod")
-            await claim_action_execution(r_client, incident_id, action_id, tool_name="restart_pod")
+            await verify_and_claim_action_execution(
+                r_client,
+                incident_id,
+                action_id,
+                tool_name="restart_pod",
+                target_resource=pod_name,
+                parameters={"namespace": namespace, "pod_name": pod_name},
+            )
             resp = await c.delete(endpoint, headers=headers or {}, timeout=15.0)
             if resp.status_code == 404:
                 # Fallback: check if pod_name was passed as a service or deployment name
@@ -190,8 +196,14 @@ async def scale_deployment(
 
     async def _execute(c: httpx.AsyncClient) -> Dict[str, Any]:
         try:
-            await assert_not_globally_halted(r_client, tool_name="scale_deployment")
-            await claim_action_execution(r_client, incident_id, action_id, tool_name="scale_deployment")
+            await verify_and_claim_action_execution(
+                r_client,
+                incident_id,
+                action_id,
+                tool_name="scale_deployment",
+                target_resource=deployment,
+                parameters={"namespace": namespace, "deployment": deployment, "replicas": replicas},
+            )
             resp = await c.patch(endpoint, json=payload, headers=req_headers, timeout=15.0)
             if resp.status_code == 404:
                 return {
@@ -279,8 +291,14 @@ async def rollback_release(
 
         async def _execute_argocd(c: httpx.AsyncClient) -> Dict[str, Any]:
             try:
-                await assert_not_globally_halted(r_client, tool_name="rollback_release")
-                await claim_action_execution(r_client, incident_id, action_id, tool_name="rollback_release")
+                await verify_and_claim_action_execution(
+                    r_client,
+                    incident_id,
+                    action_id,
+                    tool_name="rollback_release",
+                    target_resource=app,
+                    parameters={"namespace": namespace, "app": app, "revision": revision},
+                )
                 resp = await c.post(endpoint, json={"revision": str(revision)}, headers=req_headers, timeout=20.0)
                 resp.raise_for_status()
                 return {
@@ -291,6 +309,8 @@ async def rollback_release(
                     "action_id": action_id,
                     "message": f"ArgoCD release '{app}' rolled back to revision {revision}.",
                 }
+            except PermissionError as e:
+                return {"success": False, "isError": True, "error": str(e)}
             except Exception as e:
                 return {"success": False, "isError": True, "error": f"ArgoCD rollback error: {str(e)}"}
 
@@ -360,8 +380,14 @@ async def rollback_release(
                     }
                 }
 
-            await assert_not_globally_halted(r_client, tool_name="rollback_release")
-            await claim_action_execution(r_client, incident_id, action_id, tool_name="rollback_release")
+            await verify_and_claim_action_execution(
+                r_client,
+                incident_id,
+                action_id,
+                tool_name="rollback_release",
+                target_resource=app,
+                parameters={"namespace": namespace, "app": app, "revision": revision},
+            )
             resp = await c.patch(endpoint, json=patch_payload, headers=req_headers, timeout=15.0)
             if resp.status_code == 404:
                 return {
@@ -379,6 +405,8 @@ async def rollback_release(
                 "action_id": action_id,
                 "message": f"Deployment '{app}' rolled back to revision {resolved_rev} via Kubernetes API.",
             }
+        except PermissionError as e:
+            return {"success": False, "isError": True, "error": str(e)}
         except Exception as e:
             return {"success": False, "isError": True, "error": f"Kubernetes rollback error: {str(e)}"}
 
@@ -415,18 +443,19 @@ async def update_resource_limits(
         r_client = redis_client if redis_client is not None else await get_redis_client()
         await assert_not_globally_halted(r_client, tool_name="update_resource_limits")
         validate_resource_limits(limits)
+        params_for_binding: Dict[str, Any] = {
+            "namespace": namespace,
+            "deployment": deployment,
+            "limits": limits,
+            **({"container_name": container_name} if container_name is not None else {}),
+        }
         await verify_action_approved(
             r_client,
             incident_id,
             action_id,
             tool_name="patch_deployment_resources",
             target_resource=deployment,
-            parameters={
-                "namespace": namespace,
-                "deployment": deployment,
-                "limits": limits,
-                **({"container_name": container_name} if container_name is not None else {}),
-            },
+            parameters=params_for_binding,
         )
         await validate_incident_scope(r_client, incident_id, namespace=namespace, target_resource=deployment, tool_name="patch_deployment_resources")
     except (ValueError, PermissionError) as exc:
@@ -495,8 +524,14 @@ async def update_resource_limits(
                 }
             }
 
-            await assert_not_globally_halted(r_client, tool_name="update_resource_limits")
-            await claim_action_execution(r_client, incident_id, action_id, tool_name="update_resource_limits")
+            await verify_and_claim_action_execution(
+                r_client,
+                incident_id,
+                action_id,
+                tool_name="update_resource_limits",
+                target_resource=deployment,
+                parameters=params_for_binding,
+            )
             resp = await c.patch(endpoint, json=patch_payload, headers=req_headers, timeout=15.0)
             if resp.status_code == 404:
                 return {
@@ -514,6 +549,8 @@ async def update_resource_limits(
                 "action_id": action_id,
                 "message": f"Resource limits updated for deployment '{deployment}' (container '{target_container}').",
             }
+        except PermissionError as e:
+            return {"success": False, "isError": True, "error": str(e)}
         except Exception as e:
             return {"success": False, "isError": True, "error": f"Resource limit update error: {str(e)}"}
 
@@ -571,8 +608,14 @@ async def drain_node(
     async def _execute(c: httpx.AsyncClient) -> Dict[str, Any]:
         try:
             # 1. Cordon the node
-            await assert_not_globally_halted(r_client, tool_name="drain_node")
-            await claim_action_execution(r_client, incident_id, action_id, tool_name="drain_node")
+            await verify_and_claim_action_execution(
+                r_client,
+                incident_id,
+                action_id,
+                tool_name="drain_node",
+                target_resource=node,
+                parameters={"node": node, "grace_period_seconds": grace_period_seconds},
+            )
             c_resp = await c.patch(cordon_endpoint, json=cordon_payload, headers=req_headers, timeout=15.0)
             if c_resp.status_code == 404:
                 return {"success": False, "isError": True, "error": f"Node '{node}' not found."}

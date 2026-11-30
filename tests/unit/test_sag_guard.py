@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import json
 import pytest
 from unittest.mock import AsyncMock, MagicMock
@@ -43,6 +44,7 @@ async def test_sag_guard_write_tool_approved_proceeds():
         "incident:inc-100:action:act-123": json.dumps({
             "status": "approved",
             "action_id": "act-123",
+            "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
             "proposal": {"actions": [{"tool_name": "restart_pod"}]},
         })
     })
@@ -149,6 +151,7 @@ async def test_check_approval_status_cases():
     # Case 0: Approved with bound tool
     mock_redis.get.return_value = json.dumps({
         "status": "approved",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
         "proposal": {"actions": [{"tool_name": "restart_pod"}]},
     })
     assert await check_approval_status(mock_redis, "inc-1", "act-1", tool_name="restart_pod") == 0

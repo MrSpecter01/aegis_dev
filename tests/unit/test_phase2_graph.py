@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import json
 import pytest
 from unittest.mock import AsyncMock
@@ -383,6 +384,7 @@ async def test_execute_action_node_dynamic_tool_routing():
     approved_payload = json.dumps({
         "status": "approved",
         "action_id": "act-ff-1",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
         "proposal": ff_proposal.model_dump(mode="json"),
     })
     graph = create_remediation_graph(

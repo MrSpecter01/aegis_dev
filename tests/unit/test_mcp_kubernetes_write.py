@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import json
 import httpx
 import pytest
@@ -19,6 +20,7 @@ def _make_approved_redis(service: str = "cartservice", namespace: str = "boutiqu
     action_record = {
         "status": "approved",
         "action_id": "act-test",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
         "proposal": {
             "actions": [
                 {

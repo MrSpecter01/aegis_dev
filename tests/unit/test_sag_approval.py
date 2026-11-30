@@ -157,7 +157,11 @@ def test_approve_endpoint_approves(mocker):
     # Seed pending action
     fake_redis.set(
         f"incident:{incident_id}:action:act-001",
-        json.dumps({"action_id": "act-001", "status": "pending"}),
+        json.dumps({
+            "action_id": "act-001",
+            "status": "pending",
+            "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
+        }),
     )
 
     headers = {"X-API-Key": app.state.config.system.system.api_key}
@@ -750,6 +754,7 @@ def test_approve_decision_matrix(mocker, current_status, decision, expected_code
             "action_id": act_id,
             "status": current_status,
             "incident_id": incident_id,
+            "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
             "proposal": {"actions": [{"tool_name": "restart_pod"}]},
         }),
     )

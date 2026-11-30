@@ -292,6 +292,20 @@ def canonicalize_tool_name(tool_name: str, sag_config: Optional[Any] = None) -> 
     return cleaned
 
 
+_TARGET_PARAM_KEYS: Dict[str, str] = {
+    "restart_pod": "pod_name",
+    "scale_deployment": "deployment",
+    "rollback_release": "app",
+    "rollback_deployment": "app",
+    "update_resource_limits": "deployment",
+    "patch_deployment_resources": "deployment",
+    "patch_resource_limits": "deployment",
+    "drain_node": "node",
+    "toggle_feature_flag": "flag_name",
+    "set_feature_flag": "flag_name",
+}
+
+
 _CLAIM_EXECUTION_LUA = """
 local raw_halt = redis.call("GET", KEYS[1])
 if raw_halt then
@@ -306,12 +320,73 @@ if raw_act then
   local ok_act, act = pcall(cjson.decode, raw_act)
   if ok_act and type(act) == "table" then
     local exp_ep = act["approved_halt_epoch"]
-    if exp_ep == nil then
+    if exp_ep == nil or exp_ep == cjson.null then
       exp_ep = act["halt_epoch"]
     end
-    if exp_ep ~= nil and tonumber(exp_ep) ~= cur_epoch then
+    if exp_ep ~= nil and exp_ep ~= cjson.null and tonumber(exp_ep) ~= cur_epoch then
       return "ERR:EPOCH_MISMATCH:" .. tostring(exp_ep) .. ":" .. tostring(cur_epoch)
     end
+  end
+end
+local claimed = redis.call("SET", KEYS[4], ARGV[1], "EX", tonumber(ARGV[2]), "NX")
+if not claimed then
+  return "ERR:REPLAY"
+end
+redis.call("SET", KEYS[5], ARGV[1], "EX", tonumber(ARGV[3]))
+return "OK"
+"""
+
+
+_ATOMIC_VERIFY_AND_CLAIM_LUA = """
+local raw_halt = redis.call("GET", KEYS[1])
+if raw_halt then
+  local ok, parsed = pcall(cjson.decode, raw_halt)
+  if (not ok) or (type(parsed) ~= "table") or (parsed["paused"] ~= false) then
+    return "ERR:HALTED"
+  end
+end
+local raw_act = redis.call("GET", KEYS[3])
+if not raw_act then
+  return "ERR:NOT_FOUND"
+end
+if raw_act ~= ARGV[4] then
+  return "ERR:RECORD_CHANGED"
+end
+local ok_act, act = pcall(cjson.decode, raw_act)
+if (not ok_act) or (type(act) ~= "table") then
+  return "ERR:CORRUPT_RECORD"
+end
+local status = act["status"]
+if status == "denied" then
+  return "ERR:DENIED"
+end
+if status ~= "approved" then
+  return "ERR:NOT_APPROVED"
+end
+local now_ep = tonumber(ARGV[5])
+local exp_ep = tonumber(ARGV[6])
+if (not now_ep) or (not exp_ep) or (exp_ep <= now_ep) then
+  return "ERR:EXPIRED"
+end
+if act["expires_at_epoch"] ~= nil and act["expires_at_epoch"] ~= cjson.null then
+  local rec_exp_ep = tonumber(act["expires_at_epoch"])
+  if (not rec_exp_ep) or (rec_exp_ep <= now_ep) then
+    return "ERR:EXPIRED"
+  end
+end
+local raw_epoch = redis.call("GET", KEYS[2])
+if raw_epoch and (tonumber(raw_epoch) == nil) then
+  return "ERR:CORRUPT_EPOCH"
+end
+local cur_epoch = tonumber(raw_epoch or "0")
+local exp_halt_ep = act["approved_halt_epoch"]
+if exp_halt_ep == nil or exp_halt_ep == cjson.null then
+  exp_halt_ep = act["halt_epoch"]
+end
+if exp_halt_ep ~= nil and exp_halt_ep ~= cjson.null then
+  local exp_num = tonumber(exp_halt_ep)
+  if (exp_num == nil) or (exp_num ~= cur_epoch) then
+    return "ERR:EPOCH_MISMATCH:" .. tostring(exp_halt_ep) .. ":" .. tostring(cur_epoch)
   end
 end
 local claimed = redis.call("SET", KEYS[4], ARGV[1], "EX", tonumber(ARGV[2]), "NX")
@@ -480,7 +555,7 @@ def extract_allowed_tools(record: Dict[str, Any]) -> Set[str]:
 def is_record_expired(record: Dict[str, Any]) -> Tuple[bool, str]:
     """Check whether an approval record's expires_at timestamp has elapsed or is invalid."""
     if "expires_at" not in record or record.get("expires_at") is None:
-        return False, ""
+        return True, "Missing expires_at timestamp"
     raw_val = str(record.get("expires_at")).strip()
     if not raw_val:
         return True, "Invalid expires_at timestamp: empty"
@@ -493,6 +568,24 @@ def is_record_expired(record: Dict[str, Any]) -> Tuple[bool, str]:
     if exp <= datetime.now(timezone.utc):
         return True, f"Action expired at {raw_val}"
     return False, ""
+
+
+def parse_record_expires_at_epoch(record: Dict[str, Any]) -> float:
+    """Validate and return the UTC Unix timestamp for an approval record's expires_at."""
+    if "expires_at" not in record or record.get("expires_at") is None:
+        raise PermissionError("Action record is missing required expires_at timestamp.")
+    raw_val = str(record.get("expires_at")).strip()
+    if not raw_val:
+        raise PermissionError("Action record has empty expires_at timestamp.")
+    try:
+        exp = datetime.fromisoformat(raw_val.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise PermissionError(f"Invalid expires_at timestamp '{raw_val}': {exc}") from exc
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp <= datetime.now(timezone.utc):
+        raise PermissionError(f"Action expired at {raw_val}")
+    return exp.timestamp()
 
 
 def _strip_namespace_qualifier(val: str, namespace: Optional[str] = None) -> str:
@@ -513,13 +606,22 @@ def _normalize_limits_for_compare(val: Any) -> Any:
     return out
 
 
+def _param_values_equal(key: str, req_val: Any, approved_val: Any) -> bool:
+    """Compare a single parameter value strictly, guarding bool/int equality and normalizing limits."""
+    if isinstance(req_val, bool) != isinstance(approved_val, bool):
+        return False
+    if key == "limits" and isinstance(req_val, dict) and isinstance(approved_val, dict):
+        return _normalize_limits_for_compare(req_val) == _normalize_limits_for_compare(approved_val)
+    return req_val == approved_val
+
+
 def _validate_action_binding(
     record: Dict[str, Any],
     tool_name: str,
     target_resource: Optional[str] = None,
     parameters: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Ensure requested target and parameters match at least one approved action item."""
+    """Ensure requested target and complete parameter map match an approved action item."""
     if target_resource is None and parameters is None:
         return
 
@@ -536,33 +638,59 @@ def _validate_action_binding(
         and is_tool_allowed(tool_name, {a["tool_name"].strip()})
     ]
     if not matching:
-        return
-
-    is_restart = tool_name == "restart_pod" or tool_name.endswith("_restart_pod")
-    for item in matching:
-        app_params = item.get("parameters") or {}
-        ns = (parameters or {}).get("namespace") or (
-            app_params.get("namespace") if isinstance(app_params, dict) else None
+        raise PermissionError(
+            f"Requested tool '{tool_name}' has no matching approved action item in '{record.get('action_id')}'"
         )
 
-        if target_resource is not None and item.get("target_resource"):
-            req_res = _strip_namespace_qualifier(target_resource, ns)
-            app_res = _strip_namespace_qualifier(item["target_resource"], ns)
-            if not (req_res == app_res or (is_restart and req_res.startswith(f"{app_res}-"))):
+    canonical_tool = canonicalize_tool_name(tool_name)
+    target_key = _TARGET_PARAM_KEYS.get(canonical_tool) or _TARGET_PARAM_KEYS.get(tool_name)
+    is_restart = canonical_tool == "restart_pod" or tool_name == "restart_pod" or tool_name.endswith("_restart_pod")
+
+    for item in matching:
+        raw_app_params = item.get("parameters")
+        if raw_app_params is None:
+            app_params: Dict[str, Any] = {}
+        elif isinstance(raw_app_params, dict):
+            app_params = raw_app_params
+        else:
+            continue
+
+        ns = (parameters or {}).get("namespace") or app_params.get("namespace")
+        norm_app = {k: v for k, v in app_params.items() if v is not None}
+
+        item_target = item.get("target_resource")
+        target_matched_via_item = False
+        if target_resource is not None:
+            if item_target:
+                req_res = _strip_namespace_qualifier(target_resource, ns)
+                app_res = _strip_namespace_qualifier(item_target, ns)
+                if not (req_res == app_res or (is_restart and req_res.startswith(f"{app_res}-"))):
+                    continue
+                target_matched_via_item = True
+            elif target_key and target_key in norm_app and isinstance(norm_app[target_key], str):
+                req_res = _strip_namespace_qualifier(target_resource, ns)
+                app_res = _strip_namespace_qualifier(norm_app[target_key], ns)
+                if not (req_res == app_res or (is_restart and req_res.startswith(f"{app_res}-"))):
+                    continue
+            else:
                 continue
 
-        if parameters is not None and isinstance(app_params, dict):
+        if parameters is not None:
+            norm_req = {k: v for k, v in parameters.items() if v is not None}
+            req_keys = set(norm_req.keys())
+            app_keys = set(norm_app.keys())
+
+            if target_key and target_matched_via_item and target_key in req_keys and target_key not in app_keys:
+                req_keys.remove(target_key)
+
+            if req_keys != app_keys:
+                continue
+
             param_mismatch = False
-            for k, approved_val in app_params.items():
-                if k in parameters and approved_val is not None:
-                    req_val = parameters[k]
-                    if k == "limits" and isinstance(req_val, dict) and isinstance(approved_val, dict):
-                        if _normalize_limits_for_compare(req_val) != _normalize_limits_for_compare(approved_val):
-                            param_mismatch = True
-                            break
-                    elif req_val != approved_val:
-                        param_mismatch = True
-                        break
+            for k in app_keys:
+                if not _param_values_equal(k, norm_req[k], norm_app[k]):
+                    param_mismatch = True
+                    break
             if param_mismatch:
                 continue
 
@@ -573,25 +701,15 @@ def _validate_action_binding(
     )
 
 
-async def verify_action_approved(
-    redis_client: Any,
+def _decode_and_validate_action_record(
+    raw: Any,
     incident_id: str,
     action_id: str,
     tool_name: Optional[str] = None,
     target_resource: Optional[str] = None,
     parameters: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """
-    Authoritative Redis approval check for Safety Action Gateway.
-    Raises PermissionError if the action is not found, expired, or not in 'approved' status,
-    or if tool_name/target/parameters do not match the approved action proposal.
-    """
-    if redis_client is None:
-        raise PermissionError("Redis client is not available to verify action approval")
-
-    key = f"incident:{incident_id}:action:{action_id}"
-    raw = await _redis_get(redis_client, key)
-
+) -> Tuple[Dict[str, Any], str]:
+    """Decode and validate an approval record; returns (record, canonical_raw_str)."""
     if not raw:
         raise PermissionError(
             f"Action '{action_id}' not found in approval store for incident '{incident_id}'"
@@ -601,14 +719,19 @@ async def verify_action_approved(
         raw = raw.decode("utf-8")
 
     if isinstance(raw, str):
+        raw_str = raw
         try:
             record = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise PermissionError(f"Corrupted action record in Redis for '{action_id}': {exc}")
     elif isinstance(raw, dict):
         record = raw
+        raw_str = json.dumps(raw, sort_keys=True)
     else:
         raise PermissionError(f"Unexpected record type {type(raw)} in Redis for action '{action_id}'")
+
+    if not isinstance(record, dict):
+        raise PermissionError(f"Corrupted action record in Redis for '{action_id}': expected JSON object")
 
     status = record.get("status")
     if status == "denied":
@@ -642,7 +765,214 @@ async def verify_action_approved(
             parameters=parameters,
         )
 
+    return record, raw_str
+
+
+async def verify_action_approved(
+    redis_client: Any,
+    incident_id: str,
+    action_id: str,
+    tool_name: Optional[str] = None,
+    target_resource: Optional[str] = None,
+    parameters: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Authoritative Redis approval check for Safety Action Gateway.
+    Raises PermissionError if the action is not found, expired, or not in 'approved' status,
+    or if tool_name/target/parameters do not match the approved action proposal.
+    """
+    if redis_client is None:
+        raise PermissionError("Redis client is not available to verify action approval")
+
+    key = f"incident:{incident_id}:action:{action_id}"
+    raw = await _redis_get(redis_client, key)
+    record, _raw_str = _decode_and_validate_action_record(
+        raw,
+        incident_id=incident_id,
+        action_id=action_id,
+        tool_name=tool_name,
+        target_resource=target_resource,
+        parameters=parameters,
+    )
     return record
+
+
+async def verify_and_claim_action_execution(
+    redis_client: Any,
+    incident_id: str,
+    action_id: str,
+    tool_name: str,
+    target_resource: Optional[str] = None,
+    parameters: Optional[Dict[str, Any]] = None,
+    ttl_seconds: int = 86400,
+    lease_seconds: int = 30,
+) -> str:
+    """Atomically verify approval, expiry, binding, halt, epoch, and claim one-time execution."""
+    from shared.sag.halt import (
+        GLOBAL_HALT_EPOCH_KEY,
+        GLOBAL_HALT_KEY,
+        assert_not_globally_halted,
+        get_halt_epoch,
+    )
+
+    if redis_client is None:
+        raise PermissionError("Redis client is not available to verify and claim action execution")
+
+    canonical = canonicalize_tool_name(tool_name)
+    action_key = f"incident:{incident_id}:action:{action_id}"
+    claim_key = f"incident:{incident_id}:action:{action_id}:claimed:{canonical}"
+    lease_key = f"incident:{incident_id}:action:{action_id}:lease:{canonical}"
+
+    has_pool = (
+        getattr(redis_client, "connection_pool", None) is not None
+        and type(redis_client).__module__.startswith("redis.")
+    )
+
+    if not has_pool:
+        await assert_not_globally_halted(redis_client, tool_name=tool_name)
+
+    raw_act = await _redis_get(redis_client, action_key)
+    record, initial_raw_str = _decode_and_validate_action_record(
+        raw_act,
+        incident_id=incident_id,
+        action_id=action_id,
+        tool_name=tool_name,
+        target_resource=target_resource,
+        parameters=parameters,
+    )
+    expires_at_epoch = parse_record_expires_at_epoch(record)
+
+    nonce = uuid.uuid4().hex
+    payload = json.dumps({
+        "nonce": nonce,
+        "tool": canonical,
+        "lease_seconds": lease_seconds,
+        "claimed_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+    if has_pool and callable(getattr(redis_client, "eval", None)):
+        now_epoch = datetime.now(timezone.utc).timestamp()
+        eval_fn = getattr(redis_client, "eval")
+        eval_args = (
+            _ATOMIC_VERIFY_AND_CLAIM_LUA,
+            5,
+            GLOBAL_HALT_KEY,
+            GLOBAL_HALT_EPOCH_KEY,
+            action_key,
+            claim_key,
+            lease_key,
+            payload,
+            str(ttl_seconds),
+            str(lease_seconds),
+            initial_raw_str,
+            repr(now_epoch),
+            repr(expires_at_epoch),
+        )
+        if asyncio.iscoroutinefunction(eval_fn):
+            res = await eval_fn(*eval_args)
+        else:
+            res = await asyncio.to_thread(eval_fn, *eval_args)
+            if inspect.isawaitable(res):
+                res = await res
+        if isinstance(res, (bytes, bytearray)):
+            res = res.decode("utf-8")
+        if res == "ERR:HALTED":
+            raise PermissionError(f"System is in global standby. Write tool '{tool_name}' blocked.")
+        if res == "ERR:NOT_FOUND":
+            raise PermissionError(
+                f"Action '{action_id}' not found in approval store for incident '{incident_id}'"
+            )
+        if res == "ERR:RECORD_CHANGED":
+            raise PermissionError(
+                f"Action '{action_id}' approval record changed concurrently before execution."
+            )
+        if res == "ERR:CORRUPT_RECORD":
+            raise PermissionError(f"Corrupted action record in Redis for '{action_id}'")
+        if res == "ERR:DENIED":
+            raise PermissionError(
+                f"Action '{action_id}' was DENIED before execution. Execution blocked permanently."
+            )
+        if res == "ERR:NOT_APPROVED":
+            raise PermissionError(
+                f"Action '{action_id}' is no longer approved. Execution blocked."
+            )
+        if res == "ERR:EXPIRED":
+            raise PermissionError(f"Action '{action_id}' approval expired before execution.")
+        if res == "ERR:CORRUPT_EPOCH":
+            raise PermissionError(
+                f"Corrupted global halt epoch state; refusing execution of '{action_id}'."
+            )
+        if isinstance(res, str) and res.startswith("ERR:EPOCH_MISMATCH:"):
+            raise PermissionError(
+                f"Action '{action_id}' approval invalidated by halt epoch transition ({res})."
+            )
+        if res == "ERR:REPLAY":
+            raise PermissionError(
+                f"Action '{action_id}' for tool '{canonical}' has already been executed (replay blocked)."
+            )
+        if res != "OK":
+            raise PermissionError(f"Unexpected atomic verify-and-claim response for '{action_id}': {res}")
+        return nonce
+
+    await assert_not_globally_halted(redis_client, tool_name=tool_name)
+    latest_raw = await _redis_get(redis_client, action_key)
+    latest_record, latest_raw_str = _decode_and_validate_action_record(
+        latest_raw,
+        incident_id=incident_id,
+        action_id=action_id,
+        tool_name=tool_name,
+        target_resource=target_resource,
+        parameters=parameters,
+    )
+    if latest_raw_str != initial_raw_str:
+        raise PermissionError(
+            f"Action '{action_id}' approval record changed concurrently before execution."
+        )
+
+    expected_epoch = latest_record.get("approved_halt_epoch")
+    if expected_epoch is None:
+        expected_epoch = latest_record.get("halt_epoch")
+    if expected_epoch is not None:
+        cur_epoch = await get_halt_epoch(redis_client, strict=True)
+        if int(expected_epoch) != cur_epoch:
+            raise PermissionError(
+                f"Action '{action_id}' approval invalidated by halt epoch transition "
+                f"(approved epoch {expected_epoch} != current epoch {cur_epoch})."
+            )
+
+    store_dict = getattr(redis_client, "store", None)
+    if isinstance(store_dict, dict):
+        if claim_key in store_dict:
+            raise PermissionError(
+                f"Action '{action_id}' for tool '{canonical}' has already been executed (replay blocked)."
+            )
+        redis_client.set(claim_key, payload, ex=ttl_seconds)
+        redis_client.set(lease_key, payload, ex=lease_seconds)
+        return nonce
+
+    set_fn = getattr(redis_client, "set", None)
+    if set_fn is None:
+        raise PermissionError("Redis client does not support atomic execution claims")
+
+    if asyncio.iscoroutinefunction(set_fn):
+        claimed = await redis_client.set(claim_key, payload, nx=True, ex=ttl_seconds)
+        if claimed:
+            await redis_client.set(lease_key, payload, ex=lease_seconds)
+    else:
+        claimed = await asyncio.to_thread(set_fn, claim_key, payload, nx=True, ex=ttl_seconds)
+        if inspect.isawaitable(claimed):
+            claimed = await claimed
+        if claimed:
+            lease_res = await asyncio.to_thread(set_fn, lease_key, payload, ex=lease_seconds)
+            if inspect.isawaitable(lease_res):
+                await lease_res
+
+    if not claimed:
+        raise PermissionError(
+            f"Action '{action_id}' for tool '{canonical}' has already been executed (replay blocked)."
+        )
+
+    return nonce
 
 
 async def validate_incident_scope(

@@ -9,12 +9,12 @@ from shared.config.loader import ConfigManager
 from shared.sag.halt import assert_not_globally_halted
 from shared.sag.validator import (
     check_injection,
-    claim_action_execution,
     get_redis_client,
     validate_environment,
     validate_feature_flag_name,
     validate_incident_scope,
     verify_action_approved,
+    verify_and_claim_action_execution,
 )
 
 
@@ -225,8 +225,14 @@ async def toggle_feature_flag(
         config_data["flags"] = flags
 
         try:
-            await assert_not_globally_halted(r_client, tool_name="toggle_feature_flag")
-            await claim_action_execution(r_client, incident_id, action_id, tool_name="toggle_feature_flag")
+            await verify_and_claim_action_execution(
+                r_client,
+                incident_id,
+                action_id,
+                tool_name="toggle_feature_flag",
+                target_resource=flag_name,
+                parameters=params_for_binding,
+            )
         except PermissionError as exc:
             return {"success": False, "isError": True, "error": str(exc)}
 
