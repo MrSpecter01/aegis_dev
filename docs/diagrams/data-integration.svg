@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg viewBox="0 0 1330 694" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-parent-href="system-overview.html" data-quality-profile="showcase" data-node-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" data-reader-primary-text="14" style="--flow-cycle: 8.261s; width: 1330px; height: 694px; min-width: 0px;" width="1330" height="694" xmlns="http://www.w3.org/2000/svg"><style>
+<svg viewBox="0 0 1330 694" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-parent-href="system-overview.html" data-quality-profile="showcase" data-node-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" data-reader-primary-text="14" style="--flow-cycle: 8.261s; width: 1330px; height: 694px; min-width: 0px;" width="1330" height="694" xmlns="http://www.w3.org/2000/svg" data-theme="light"><style>
 /*
 JetBrains Mono variable WOFF2 subsets from Google Fonts service revision v24.
 These fixed bytes are shared by the viewer and its SVG/raster exports.
@@ -707,12 +707,8 @@ svg[data-node-ui] .phase-chip { stroke: var(--lane-stroke); stroke-width: 0.75px
 svg[data-node-ui] g[data-edge-from] &gt; rect.c-mask { rx: 7px; stroke: var(--lane-stroke); stroke-width: 0.75px; }
 svg[data-node-ui][data-preset="blueprint"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] &gt; rect.c-mask, .phase-chip) { rx: 2px; }
 svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] &gt; rect.c-mask, .phase-chip) { rx: 3px; }
-:root, svg { --bg: #020617; --grid: #1e293b; --canvas-dot: rgba(148, 163, 184, 0.16); --text: #ffffff; --text-muted: #94a3b8; --text-dim: #475569; --text-faint: #7d8da1; --panel: rgba(15, 23, 42, 0.5); --panel-border: #1e293b; --lane-fill: rgba(15, 23, 42, 0.22); --lane-stroke: #334155; --arrow: #94a3b8; --arrow-emphasis: #34d399; --edge-label: #94a3b8; --mask: #0f172a; --frontend-fill: rgba(8, 51, 68, 0.4); --frontend-stroke: #22d3ee; --backend-fill: rgba(6, 78, 59, 0.4); --backend-stroke: #34d399; --database-fill: rgba(76, 29, 149, 0.4); --database-stroke: #a78bfa; --cloud-fill: rgba(120, 53, 15, 0.3); --cloud-stroke: #fbbf24; --security-fill: rgba(136, 19, 55, 0.4); --security-stroke: #fb7185; --messagebus-fill: rgba(251, 146, 60, 0.3); --messagebus-stroke: #fb923c; --external-fill: rgba(30, 41, 59, 0.5); --external-stroke: #94a3b8; --toolbar-bg: rgba(15, 23, 42, 0.8); --toolbar-border: #334155; --toolbar-text: #e2e8f0; --toolbar-hover: rgba(15, 23, 42, 0.95); --toolbar-menu-bg: #0f172a; --reader-accent: ; --flow-cycle: ; --flow-halo-peak: ; --flow-glow-peak: ; --flow-tail-peak: ; --flow-head-peak: ; --flow-wake-peak: ; --flow-ripple-peak: ; --flow-peak: ; }
-@media (prefers-color-scheme: light) { :root, svg { --bg: #f4f5f7; --grid: #e9edf2; --canvas-dot: #e2e7ec; --text: #111827; --text-muted: #5b6474; --text-dim: #9aa3b2; --text-faint: #6b7280; --panel: #ffffff; --panel-border: #e5e7eb; --lane-fill: rgba(248, 250, 252, 0.65); --lane-stroke: #cbd5e1; --arrow: #64748b; --arrow-emphasis: #059669; --edge-label: #5b6474; --mask: #ffffff; --frontend-fill: rgba(34, 211, 238, 0.15); --frontend-stroke: #0891b2; --backend-fill: rgba(52, 211, 153, 0.18); --backend-stroke: #059669; --database-fill: rgba(167, 139, 250, 0.2); --database-stroke: #7c3aed; --cloud-fill: rgba(251, 191, 36, 0.18); --cloud-stroke: #d97706; --security-fill: rgba(251, 113, 133, 0.15); --security-stroke: #e11d48; --messagebus-fill: rgba(251, 146, 60, 0.15); --messagebus-stroke: #ea580c; --external-fill: rgba(148, 163, 184, 0.18); --external-stroke: #64748b; --toolbar-bg: rgba(255, 255, 255, 0.92); --toolbar-border: #cbd5e1; --toolbar-text: #334155; --toolbar-hover: #ffffff; --toolbar-menu-bg: #ffffff; --reader-accent: #077f9c; --flow-cycle: ; --flow-halo-peak: ; --flow-glow-peak: ; --flow-tail-peak: ; --flow-head-peak: ; --flow-wake-peak: ; --flow-ripple-peak: ; --flow-peak: ; } }
-svg[data-theme="light"] { --bg: #f4f5f7; --grid: #e9edf2; --canvas-dot: #e2e7ec; --text: #111827; --text-muted: #5b6474; --text-dim: #9aa3b2; --text-faint: #6b7280; --panel: #ffffff; --panel-border: #e5e7eb; --lane-fill: rgba(248, 250, 252, 0.65); --lane-stroke: #cbd5e1; --arrow: #64748b; --arrow-emphasis: #059669; --edge-label: #5b6474; --mask: #ffffff; --frontend-fill: rgba(34, 211, 238, 0.15); --frontend-stroke: #0891b2; --backend-fill: rgba(52, 211, 153, 0.18); --backend-stroke: #059669; --database-fill: rgba(167, 139, 250, 0.2); --database-stroke: #7c3aed; --cloud-fill: rgba(251, 191, 36, 0.18); --cloud-stroke: #d97706; --security-fill: rgba(251, 113, 133, 0.15); --security-stroke: #e11d48; --messagebus-fill: rgba(251, 146, 60, 0.15); --messagebus-stroke: #ea580c; --external-fill: rgba(148, 163, 184, 0.18); --external-stroke: #64748b; --toolbar-bg: rgba(255, 255, 255, 0.92); --toolbar-border: #cbd5e1; --toolbar-text: #334155; --toolbar-hover: #ffffff; --toolbar-menu-bg: #ffffff; --reader-accent: #077f9c; --flow-cycle: ; --flow-halo-peak: ; --flow-glow-peak: ; --flow-tail-peak: ; --flow-head-peak: ; --flow-wake-peak: ; --flow-ripple-peak: ; --flow-peak: ; }
-svg[data-theme="dark"] { --bg: #020617; --grid: #1e293b; --canvas-dot: rgba(148, 163, 184, 0.16); --text: #ffffff; --text-muted: #94a3b8; --text-dim: #475569; --text-faint: #7d8da1; --panel: rgba(15, 23, 42, 0.5); --panel-border: #1e293b; --lane-fill: rgba(15, 23, 42, 0.22); --lane-stroke: #334155; --arrow: #94a3b8; --arrow-emphasis: #34d399; --edge-label: #94a3b8; --mask: #0f172a; --frontend-fill: rgba(8, 51, 68, 0.4); --frontend-stroke: #22d3ee; --backend-fill: rgba(6, 78, 59, 0.4); --backend-stroke: #34d399; --database-fill: rgba(76, 29, 149, 0.4); --database-stroke: #a78bfa; --cloud-fill: rgba(120, 53, 15, 0.3); --cloud-stroke: #fbbf24; --security-fill: rgba(136, 19, 55, 0.4); --security-stroke: #fb7185; --messagebus-fill: rgba(251, 146, 60, 0.3); --messagebus-stroke: #fb923c; --external-fill: rgba(30, 41, 59, 0.5); --external-stroke: #94a3b8; --toolbar-bg: rgba(15, 23, 42, 0.8); --toolbar-border: #334155; --toolbar-text: #e2e8f0; --toolbar-hover: rgba(15, 23, 42, 0.95); --toolbar-menu-bg: #0f172a; --reader-accent: ; --flow-cycle: ; --flow-halo-peak: ; --flow-glow-peak: ; --flow-tail-peak: ; --flow-head-peak: ; --flow-wake-peak: ; --flow-ripple-peak: ; --flow-peak: ; }
-rect.c-bg-rect { fill: var(--bg); }
-</style><rect x="0" y="0" width="1330" height="694" class="c-bg-rect"/><metadata id="archify-software-notices">NOTICE
+:root, svg { --bg: #f4f5f7; --grid: #e9edf2; --canvas-dot: #e2e7ec; --text: #111827; --text-muted: #5b6474; --text-dim: #9aa3b2; --text-faint: #6b7280; --panel: #ffffff; --panel-border: #e5e7eb; --lane-fill: rgba(248, 250, 252, 0.65); --lane-stroke: #cbd5e1; --arrow: #64748b; --arrow-emphasis: #059669; --edge-label: #5b6474; --mask: #ffffff; --frontend-fill: rgba(34, 211, 238, 0.15); --frontend-stroke: #0891b2; --backend-fill: rgba(52, 211, 153, 0.18); --backend-stroke: #059669; --database-fill: rgba(167, 139, 250, 0.2); --database-stroke: #7c3aed; --cloud-fill: rgba(251, 191, 36, 0.18); --cloud-stroke: #d97706; --security-fill: rgba(251, 113, 133, 0.15); --security-stroke: #e11d48; --messagebus-fill: rgba(251, 146, 60, 0.15); --messagebus-stroke: #ea580c; --external-fill: rgba(148, 163, 184, 0.18); --external-stroke: #64748b; --toolbar-bg: rgba(255, 255, 255, 0.92); --toolbar-border: #cbd5e1; --toolbar-text: #334155; --toolbar-hover: #ffffff; --toolbar-menu-bg: #ffffff; --reader-accent: #077f9c; --flow-cycle: ; --flow-halo-peak: ; --flow-glow-peak: ; --flow-tail-peak: ; --flow-head-peak: ; --flow-wake-peak: ; --flow-ripple-peak: ; --flow-peak: ; }
+</style><rect x="0" y="0" width="1330" height="694" fill="#f4f5f7"/><metadata id="archify-software-notices">NOTICE
 Archify
 Copyright (c) 2026 tt-a1i (Archify)
 Copyright (c) 2025 Cocoon AI
@@ -1247,8 +1243,8 @@ opened. The complete license is preserved in
         <text x="357" y="308" class="t-backend" font-size="7" text-anchor="middle">Notification Hub</text>
         </g>
 
-        <g id="node-control_plane" data-node-id="control_plane" data-node-label="Control Plane API" tabindex="0" role="button" aria-label="Focus Control Plane API, Validated ingest, sync &amp; state, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="security" data-node-sublabel="Validated ingest, sync &amp; state" data-node-tag="Auth Boundary" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>Control Plane API · Validated ingest, sync &amp; state · Aegis Platform Boundary › Internal Core &amp; Data Network · Auth Boundary</title>
+        <g id="node-control_plane" data-node-id="control_plane" data-node-label="Control Plane API" tabindex="0" role="button" aria-label="Focus Control Plane API, Bounded ingest, /ready &amp; FSM, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="security" data-node-sublabel="Bounded ingest, /ready &amp; FSM" data-node-tag="Auth Boundary" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
+          <title>Control Plane API · Bounded ingest, /ready &amp; FSM · Aegis Platform Boundary › Internal Core &amp; Data Network · Auth Boundary</title>
           <rect x="548" y="85" width="172" height="66" rx="8" class="c-mask"/>
           <rect x="548" y="85" width="172" height="66" rx="8" class="c-security" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-4;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(554 91) scale(0.6875)">
@@ -1256,12 +1252,12 @@ opened. The complete license is preserved in
             <path d="m5.8 8 1.5 1.5 3-3"/>
           </g>
           <text data-node-label="" x="634" y="116" class="t-primary" font-size="12.1" font-weight="600" text-anchor="middle">Control Plane API</text>
-        <text x="634" y="132" class="t-muted" font-size="9" text-anchor="middle">Validated ingest, sync &amp; state</text>
+        <text x="634" y="132" class="t-muted" font-size="9" text-anchor="middle">Bounded ingest, /ready &amp; FSM</text>
         <text x="634" y="143" class="t-security" font-size="7" text-anchor="middle">Auth Boundary</text>
         </g>
 
-        <g id="node-redis_backbone" data-node-id="redis_backbone" data-node-label="State &amp; Event Bus" tabindex="0" role="button" aria-label="Focus State &amp; Event Bus, Redis state, streams &amp; ledger, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="Redis state, streams &amp; ledger" data-node-tag="Append-Only" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>State &amp; Event Bus · Redis state, streams &amp; ledger · Aegis Platform Boundary › Internal Core &amp; Data Network · Append-Only</title>
+        <g id="node-redis_backbone" data-node-id="redis_backbone" data-node-label="State &amp; Event Bus" tabindex="0" role="button" aria-label="Focus State &amp; Event Bus, State, streams, CP &amp; ledger, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="State, streams, CP &amp; ledger" data-node-tag="Hash-Chained" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
+          <title>State &amp; Event Bus · State, streams, CP &amp; ledger · Aegis Platform Boundary › Internal Core &amp; Data Network · Hash-Chained</title>
           <rect x="832" y="85" width="174" height="66" rx="8" class="c-mask"/>
           <rect x="832" y="85" width="174" height="66" rx="8" class="c-messagebus" data-animate="node" style="--step: 7; --flow-node-name: archify-relay-node-5;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="messagebus" class="semantic-sigil s-messagebus" transform="translate(838 91) scale(0.6875)">
@@ -1271,8 +1267,8 @@ opened. The complete license is preserved in
             <circle cx="7" cy="11.5" r="1" class="sigil-fill"/>
           </g>
           <text data-node-label="" x="919" y="116" class="t-primary" font-size="12.3" font-weight="600" text-anchor="middle">State &amp; Event Bus</text>
-        <text x="919" y="132" class="t-muted" font-size="9" text-anchor="middle">Redis state, streams &amp; ledger</text>
-        <text x="919" y="143" class="t-messagebus" font-size="7" text-anchor="middle">Append-Only</text>
+        <text x="919" y="132" class="t-muted" font-size="9" text-anchor="middle">State, streams, CP &amp; ledger</text>
+        <text x="919" y="143" class="t-messagebus" font-size="7" text-anchor="middle">Hash-Chained</text>
         </g>
 
         <g id="node-agent_pipeline" data-node-id="agent_pipeline" data-node-label="AI Agent Pipeline" tabindex="0" role="button" aria-label="Focus AI Agent Pipeline, Analysis, fix &amp; report data flow, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Analysis, fix &amp; report data flow" data-node-tag="3 Async Workers" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
@@ -1287,8 +1283,8 @@ opened. The complete license is preserved in
         <text x="634" y="308" class="t-backend" font-size="7" text-anchor="middle">3 Async Workers</text>
         </g>
 
-        <g id="node-tool_safety_gw" data-node-id="tool_safety_gw" data-node-label="MCP &amp; Safety Gateway" tabindex="0" role="button" aria-label="Focus MCP &amp; Safety Gateway, Policy-gated integration hub, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="security" data-node-sublabel="Policy-gated integration hub" data-node-tag="SAG Boundary" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>MCP &amp; Safety Gateway · Policy-gated integration hub · Aegis Platform Boundary › Internal Core &amp; Data Network · SAG Boundary</title>
+        <g id="node-tool_safety_gw" data-node-id="tool_safety_gw" data-node-label="MCP &amp; Safety Gateway" tabindex="0" role="button" aria-label="Focus MCP &amp; Safety Gateway, Auth MCP, SAG &amp; Lua lease, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="security" data-node-sublabel="Auth MCP, SAG &amp; Lua lease" data-node-tag="SAG Boundary" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
+          <title>MCP &amp; Safety Gateway · Auth MCP, SAG &amp; Lua lease · Aegis Platform Boundary › Internal Core &amp; Data Network · SAG Boundary</title>
           <rect x="832" y="250" width="174" height="66" rx="8" class="c-mask"/>
           <rect x="832" y="250" width="174" height="66" rx="8" class="c-security" data-animate="node" style="--step: 10; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(838 256) scale(0.6875)">
@@ -1296,12 +1292,12 @@ opened. The complete license is preserved in
             <path d="m5.8 8 1.5 1.5 3-3"/>
           </g>
           <text data-node-label="" x="919" y="281" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">MCP &amp; Safety Gateway</text>
-        <text x="919" y="297" class="t-muted" font-size="9" text-anchor="middle">Policy-gated integration hub</text>
+        <text x="919" y="297" class="t-muted" font-size="9" text-anchor="middle">Auth MCP, SAG &amp; Lua lease</text>
         <text x="919" y="308" class="t-security" font-size="7" text-anchor="middle">SAG Boundary</text>
         </g>
 
-        <g id="node-durable_archives" data-node-id="durable_archives" data-node-label="Durable Archives" tabindex="0" role="button" aria-label="Focus Durable Archives, Reports, ledger &amp; graph files, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="database" data-node-sublabel="Reports, ledger &amp; graph files" data-node-tag="Persistent Disk" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>Durable Archives · Reports, ledger &amp; graph files · Aegis Platform Boundary › Internal Core &amp; Data Network · Persistent Disk</title>
+        <g id="node-durable_archives" data-node-id="durable_archives" data-node-label="Durable Archives" tabindex="0" role="button" aria-label="Focus Durable Archives, Reports, WORM archive &amp; graph, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="database" data-node-sublabel="Reports, WORM archive &amp; graph" data-node-tag="WORM / Disk" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
+          <title>Durable Archives · Reports, WORM archive &amp; graph · Aegis Platform Boundary › Internal Core &amp; Data Network · WORM / Disk</title>
           <rect x="548" y="415" width="172" height="66" rx="8" class="c-mask"/>
           <rect x="548" y="415" width="172" height="66" rx="8" class="c-database" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-8;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(554 421) scale(0.6875)">
@@ -1309,8 +1305,8 @@ opened. The complete license is preserved in
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
           <text data-node-label="" x="634" y="446" class="t-primary" font-size="12.9" font-weight="600" text-anchor="middle">Durable Archives</text>
-        <text x="634" y="462" class="t-muted" font-size="9" text-anchor="middle">Reports, ledger &amp; graph files</text>
-        <text x="634" y="473" class="t-database" font-size="7" text-anchor="middle">Persistent Disk</text>
+        <text x="634" y="462" class="t-muted" font-size="9" text-anchor="middle">Reports, WORM archive &amp; graph</text>
+        <text x="634" y="473" class="t-database" font-size="7" text-anchor="middle">WORM / Disk</text>
         </g>
 
         <g id="node-qdrant_store" data-node-id="qdrant_store" data-node-label="Qdrant Vector Store" tabindex="0" role="button" aria-label="Focus Qdrant Vector Store, Indexed runbooks &amp; prior cases, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="database" data-node-sublabel="Indexed runbooks &amp; prior cases" data-node-tag="Vector RAG" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">

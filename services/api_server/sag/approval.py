@@ -11,6 +11,7 @@ import redis
 
 from shared.config.loader import ConfigManager
 from shared.models.actions import ActionProposal, ApprovalRequest
+from shared.sag.halt import GLOBAL_HALT_EPOCH_KEY, get_halt_epoch, get_halt_epoch_sync
 from shared.sag.validator import is_record_expired
 
 logger = logging.getLogger("aegis.sag.approval")
@@ -102,11 +103,13 @@ async def emit_approval_request(
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=timeout_seconds)
 
     status = "approved" if auto_approve else "pending"
+    halt_epoch = await get_halt_epoch(redis_client, strict=False)
     record: Dict[str, Any] = {
         "action_id": act_id,
         "incident_id": incident_id,
         "status": status,
         "severity": severity,
+        "halt_epoch": halt_epoch,
         "proposal": action_proposal.model_dump(mode="json"),
         "runbook_citations": [c.model_dump(mode="json") for c in action_proposal.runbook_citations],
         "expires_at": expires_at.isoformat(),
@@ -117,6 +120,7 @@ async def emit_approval_request(
         record["decided_by"] = "policy"
         record["channel"] = "pre_approved"
         record["decided_at"] = now_iso
+        record["approved_halt_epoch"] = halt_epoch
 
     raw_json = json.dumps(record)
 
@@ -426,6 +430,7 @@ def _apply_decision_transition(
     channel: str,
     reason: Optional[str] = None,
     instruction: Optional[str] = None,
+    halt_epoch: Optional[int] = None,
 ) -> Tuple[str, Optional[Dict[str, Any]], str]:
     """Validate and apply an approval/denial/steer transition in-memory."""
     if not raw:
@@ -469,6 +474,8 @@ def _apply_decision_transition(
         updated["auth_key_id"] = actor_meta["key_id"]
     updated["channel"] = channel
     updated["decided_at"] = now_iso
+    if decision == "approved" and halt_epoch is not None:
+        updated["approved_halt_epoch"] = halt_epoch
     if reason:
         updated["reason"] = reason
     if instruction:
@@ -504,8 +511,12 @@ def atomic_decide_action(
         for _attempt in range(8):
             try:
                 with redis_client.pipeline() as pipe:
-                    pipe.watch(action_key)
+                    pipe.watch(action_key, GLOBAL_HALT_EPOCH_KEY)
                     raw = pipe.get(action_key)
+                    raw_ep = pipe.get(GLOBAL_HALT_EPOCH_KEY)
+                    if isinstance(raw_ep, (bytes, bytearray)):
+                        raw_ep = raw_ep.decode("utf-8")
+                    current_epoch = int(raw_ep) if raw_ep is not None and str(raw_ep).strip().lstrip("-").isdigit() else 0
                     outcome, updated, detail = _apply_decision_transition(
                         raw,
                         action_id=action_id,
@@ -515,6 +526,7 @@ def atomic_decide_action(
                         channel=channel,
                         reason=reason,
                         instruction=instruction,
+                        halt_epoch=current_epoch,
                     )
                     if outcome != "ok" or updated is None:
                         pipe.unwatch()
@@ -543,6 +555,7 @@ def atomic_decide_action(
 
     with _DECISION_LOCK:
         raw = redis_client.get(action_key)
+        current_epoch = get_halt_epoch_sync(redis_client, strict=False)
         outcome, updated, detail = _apply_decision_transition(
             raw,
             action_id=action_id,
@@ -552,6 +565,7 @@ def atomic_decide_action(
             channel=channel,
             reason=reason,
             instruction=instruction,
+            halt_epoch=current_epoch,
         )
         if outcome != "ok" or updated is None:
             return outcome, updated, detail

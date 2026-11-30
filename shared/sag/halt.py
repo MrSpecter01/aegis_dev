@@ -9,6 +9,91 @@ from typing import Any, Dict, Tuple
 logger = logging.getLogger("aegis.sag.halt")
 
 GLOBAL_HALT_KEY = "system:status:paused"
+GLOBAL_HALT_EPOCH_KEY = "system:status:halt_epoch"
+
+
+def _parse_epoch_value(raw: Any) -> int:
+    if raw is None:
+        return 0
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return int(raw)
+    if isinstance(raw, str) and raw.strip().lstrip("-").isdigit():
+        return int(raw.strip())
+    raise ValueError(f"Invalid halt epoch value: {raw!r}")
+
+
+def get_halt_epoch_sync(redis_client: Any, strict: bool = False) -> int:
+    """Read current monotonic global halt epoch counter."""
+    if redis_client is None:
+        if strict:
+            raise PermissionError("Redis client unavailable to read halt epoch")
+        return 0
+    try:
+        raw = redis_client.get(GLOBAL_HALT_EPOCH_KEY)
+        return _parse_epoch_value(raw)
+    except Exception as exc:
+        if strict:
+            raise PermissionError(f"Failed to read global halt epoch: {exc}") from exc
+        logger.warning("Failed to read global halt epoch: %s", exc)
+        return 0
+
+
+async def get_halt_epoch(redis_client: Any, strict: bool = False) -> int:
+    """Async-safe read of the monotonic global halt epoch counter."""
+    if redis_client is None:
+        if strict:
+            raise PermissionError("Redis client unavailable to read halt epoch")
+        return 0
+    get_fn = getattr(redis_client, "get", None)
+    try:
+        if asyncio.iscoroutinefunction(get_fn):
+            raw = await get_fn(GLOBAL_HALT_EPOCH_KEY)
+        elif callable(get_fn):
+            raw = await asyncio.to_thread(get_fn, GLOBAL_HALT_EPOCH_KEY)
+            if inspect.isawaitable(raw):
+                raw = await raw
+        else:
+            if strict:
+                raise PermissionError("Redis client unavailable to read halt epoch")
+            return 0
+        return _parse_epoch_value(raw)
+    except Exception as exc:
+        if strict:
+            raise PermissionError(f"Failed to read global halt epoch: {exc}") from exc
+        logger.warning("Failed to read global halt epoch: %s", exc)
+        return 0
+
+
+async def bump_halt_epoch(redis_client: Any) -> int:
+    """Atomically increment the global halt epoch on pause/resume transitions."""
+    if redis_client is None:
+        return 0
+    incr_fn = getattr(redis_client, "incr", None)
+    if callable(incr_fn):
+        try:
+            if asyncio.iscoroutinefunction(incr_fn):
+                res = await incr_fn(GLOBAL_HALT_EPOCH_KEY)
+            else:
+                res = await asyncio.to_thread(incr_fn, GLOBAL_HALT_EPOCH_KEY)
+                if inspect.isawaitable(res):
+                    res = await res
+            if isinstance(res, int) and not isinstance(res, bool):
+                return res
+        except Exception as exc:
+            logger.warning("Redis INCR on %s failed, falling back: %s", GLOBAL_HALT_EPOCH_KEY, exc)
+
+    next_epoch = (await get_halt_epoch(redis_client, strict=False)) + 1
+    set_fn = getattr(redis_client, "set", None)
+    if callable(set_fn):
+        if asyncio.iscoroutinefunction(set_fn):
+            await set_fn(GLOBAL_HALT_EPOCH_KEY, str(next_epoch))
+        else:
+            res = await asyncio.to_thread(set_fn, GLOBAL_HALT_EPOCH_KEY, str(next_epoch))
+            if inspect.isawaitable(res):
+                await res
+    return next_epoch
 
 
 def parse_global_halt_state(raw: Any) -> Tuple[bool, str, bool, Dict[str, Any]]:

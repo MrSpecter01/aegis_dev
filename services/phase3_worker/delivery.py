@@ -140,9 +140,28 @@ async def deliver_report(
     )
     report_file = out_dir / "report.md"
 
+    worm_archive_result: Optional[Dict[str, Any]] = None
+    archive_cfg = config.system.ledger.archive
+    if archive_cfg.enabled:
+        from shared.ledger.archive import build_archiver
+
+        try:
+            worm_archive_result = build_archiver(archive_cfg).export(
+                incident_id=incident_id,
+                entries=ledger_entries,
+                report=report,
+                topology_snapshot=topology_snapshot,
+            )
+        except FileExistsError:
+            logger.info("WORM archive already exists for incident %s; preserving immutable bundle.", incident_id)
+        except Exception as exc:
+            logger.warning("WORM archive export failed for incident %s: %s", incident_id, exc)
+
     # 2. Control Plane API callback to advance state to CLOSED
     # The state machine's transition to CLOSED triggers notification dispatch to the bot, which sends report.md
     delivered_channels = ["disk"]
+    if worm_archive_result is not None:
+        delivered_channels.append(f"worm:{archive_cfg.backend}")
 
     transition_metadata = {
         "report_path": str(report_file),
@@ -162,6 +181,7 @@ async def deliver_report(
     return {
         "disk_dir": str(out_dir),
         "report_file": str(report_file),
+        "worm_archive": worm_archive_result,
         "telegram_delivered": False,
         "transition_successful": api_ok,
     }

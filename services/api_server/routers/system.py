@@ -101,11 +101,15 @@ async def get_audit_interactions(
 
 @router.get("/system/status")
 async def get_system_status(request: Request):
+    from shared.sag.halt import get_halt_epoch
+
     redis_client = getattr(request.app.state, "redis", None)
     paused, reason, unavailable, details = await check_global_halt(redis_client)
+    halt_epoch = await get_halt_epoch(redis_client, strict=False)
     resp = {
         "status": "unavailable" if unavailable else ("paused" if paused else "operational"),
         "paused": paused,
+        "halt_epoch": halt_epoch,
         "details": details,
         "server_time": datetime.now(timezone.utc).isoformat(),
     }
@@ -115,10 +119,14 @@ async def get_system_status(request: Request):
 
 @router.post("/system/pause")
 async def pause_system(req: SystemPauseRequest, request: Request):
+    from shared.sag.halt import bump_halt_epoch
+
     redis_client = getattr(request.app.state, "redis", None)
     actor, actor_meta = resolve_request_actor(request, req.actor, "dashboard")
+    halt_epoch = await bump_halt_epoch(redis_client)
     payload = {
         "paused": True,
+        "halt_epoch": halt_epoch,
         "actor": actor,
         "auth_key_id": actor_meta.get("key_id"),
         "reason": req.reason,
@@ -130,10 +138,14 @@ async def pause_system(req: SystemPauseRequest, request: Request):
 
 @router.post("/system/resume")
 async def resume_system(req: SystemResumeRequest, request: Request):
+    from shared.sag.halt import bump_halt_epoch
+
     redis_client = getattr(request.app.state, "redis", None)
     actor, actor_meta = resolve_request_actor(request, req.actor, "dashboard")
+    halt_epoch = await bump_halt_epoch(redis_client)
     payload = {
         "paused": False,
+        "halt_epoch": halt_epoch,
         "actor": actor,
         "auth_key_id": actor_meta.get("key_id"),
         "resumed_at": datetime.now(timezone.utc).isoformat(),

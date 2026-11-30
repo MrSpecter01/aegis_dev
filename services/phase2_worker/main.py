@@ -61,8 +61,12 @@ class Phase2WorkerService:
             or self.config.system.system.api_url
         ).rstrip("/")
         self.api_key = api_key if api_key is not None else (os.getenv("AEGIS_API_KEY") or self.config.system.system.api_key)
-        from langgraph.checkpoint.memory import MemorySaver
-        self.checkpointer = MemorySaver()
+        from shared.harness.checkpointer import build_checkpointer
+
+        self.checkpointer = build_checkpointer(
+            self.redis,
+            ttl_seconds=getattr(getattr(self.config.system, "ledger", None), "redis_ttl_seconds", 86400),
+        )
         self.graph = graph or create_remediation_graph(
             checkpointer=self.checkpointer,
             redis_client=self.redis,
@@ -297,6 +301,11 @@ class Phase2WorkerService:
             else:
                 # Re-plan / steer / retry / initial pass: clear stale checkpoint thread before invoking entry
                 cp = getattr(remediation_graph, "checkpointer", None) or self.checkpointer
+                if hasattr(cp, "delete_thread"):
+                    try:
+                        cp.delete_thread(incident_id)
+                    except Exception:
+                        pass
                 if hasattr(cp, "storage") and isinstance(cp.storage, dict):
                     cp.storage.pop(incident_id, None)
                 if hasattr(cp, "writes") and isinstance(cp.writes, dict):

@@ -248,6 +248,10 @@ services:
       - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
       - TELEGRAM_BOT_URL=http://aegis-telegram-bot:8088
       - KUBECONFIG_PATH=${KUBECONFIG_PATH:-}
+      - AEGIS_LEDGER_ARCHIVE_ENABLED=${AEGIS_LEDGER_ARCHIVE_ENABLED:-false}
+      - AEGIS_LEDGER_ARCHIVE_BACKEND=${AEGIS_LEDGER_ARCHIVE_BACKEND:-local}
+      - AEGIS_LEDGER_ARCHIVE_LOCAL_PATH=${AEGIS_LEDGER_ARCHIVE_LOCAL_PATH:-/data/worm_archive}
+      - AEGIS_LEDGER_SIGNING_KEY=${AEGIS_LEDGER_SIGNING_KEY:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -506,6 +510,10 @@ services:
       - AEGIS_CONFIG_DIR=/app/config
       - AEGIS_MCP_URL=http://aegis-mcp:9000/mcp
       - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_LEDGER_ARCHIVE_ENABLED=${AEGIS_LEDGER_ARCHIVE_ENABLED:-false}
+      - AEGIS_LEDGER_ARCHIVE_BACKEND=${AEGIS_LEDGER_ARCHIVE_BACKEND:-local}
+      - AEGIS_LEDGER_ARCHIVE_LOCAL_PATH=${AEGIS_LEDGER_ARCHIVE_LOCAL_PATH:-/data/worm_archive}
+      - AEGIS_LEDGER_SIGNING_KEY=${AEGIS_LEDGER_SIGNING_KEY:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -544,6 +552,10 @@ services:
       - AEGIS_CONFIG_DIR=/app/config
       - AEGIS_MCP_URL=http://aegis-mcp:9000/mcp
       - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_LEDGER_ARCHIVE_ENABLED=${AEGIS_LEDGER_ARCHIVE_ENABLED:-false}
+      - AEGIS_LEDGER_ARCHIVE_BACKEND=${AEGIS_LEDGER_ARCHIVE_BACKEND:-local}
+      - AEGIS_LEDGER_ARCHIVE_LOCAL_PATH=${AEGIS_LEDGER_ARCHIVE_LOCAL_PATH:-/data/worm_archive}
+      - AEGIS_LEDGER_SIGNING_KEY=${AEGIS_LEDGER_SIGNING_KEY:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -583,6 +595,10 @@ services:
       - AEGIS_CONFIG_DIR=/app/config
       - AEGIS_MCP_URL=http://aegis-mcp:9000/mcp
       - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_LEDGER_ARCHIVE_ENABLED=${AEGIS_LEDGER_ARCHIVE_ENABLED:-false}
+      - AEGIS_LEDGER_ARCHIVE_BACKEND=${AEGIS_LEDGER_ARCHIVE_BACKEND:-local}
+      - AEGIS_LEDGER_ARCHIVE_LOCAL_PATH=${AEGIS_LEDGER_ARCHIVE_LOCAL_PATH:-/data/worm_archive}
+      - AEGIS_LEDGER_SIGNING_KEY=${AEGIS_LEDGER_SIGNING_KEY:-}
     depends_on:
       redis:
         condition: service_healthy

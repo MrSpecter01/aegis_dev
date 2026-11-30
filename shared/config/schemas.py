@@ -91,11 +91,22 @@ class TelegramConfig(BaseModel):
     notify_on_closure: bool = True
 
 
+class LedgerArchiveConfig(BaseModel):
+    enabled: bool = False
+    backend: str = "local"
+    local_path: str = "/data/worm_archive"
+    signing_key: str = ""
+    retention_days: int = 90
+    enforce_readonly: bool = True
+    backend_options: Dict[str, Any] = Field(default_factory=dict)
+
+
 class LedgerConfig(BaseModel):
     dump_on_close: bool = True
     dump_idle_seconds: int = 1800
     redis_ttl_seconds: int = 86400
     storage_path: str = "/data/incidents"
+    archive: LedgerArchiveConfig = Field(default_factory=LedgerArchiveConfig)
 
 
 class IngestionConfig(BaseModel):

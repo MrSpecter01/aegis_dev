@@ -27,6 +27,13 @@ ledger:
   dump_idle_seconds: 1800
   redis_ttl_seconds: 86400
   storage_path: /data/incidents
+  archive:
+    enabled: false
+    backend: local
+    local_path: /data/worm_archive
+    retention_days: 90
+    enforce_readonly: true
+    backend_options: {}
 ingestion:
   correlation_window_seconds: 180
   flap_window_seconds: 60

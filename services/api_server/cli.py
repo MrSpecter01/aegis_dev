@@ -30,7 +30,9 @@ except ImportError:
 
 app = typer.Typer(help="Aegis Incident Response CLI")
 seed_app = typer.Typer(help="Seed Aegis knowledge, prompts, and alert rules")
+ledger_app = typer.Typer(help="Export and verify WORM incident ledgers")
 app.add_typer(seed_app, name="seed")
+app.add_typer(ledger_app, name="ledger")
 
 console = Console()
 
@@ -484,6 +486,65 @@ def verify():
     else:
         console.print("[bold red][FAIL] One or more Aegis components failed health verification.[/bold red]")
         raise typer.Exit(code=1)
+
+
+@ledger_app.command("export")
+def ledger_export(
+    incident_id: str = typer.Argument(..., help="Incident ID to export to the configured WORM archive."),
+    backend: Optional[str] = typer.Option(None, "--backend", help="Override archive backend name."),
+    local_path: Optional[str] = typer.Option(None, "--local-path", help="Override local archive directory."),
+):
+    """Export an incident ledger from Redis into the write-once WORM archive."""
+    from shared.ledger.archive import build_archiver
+    from shared.ledger.writer import get_ledger_entries
+
+    cfg = get_config().system.ledger.archive.model_copy(deep=True)
+    if backend:
+        cfg.backend = backend
+    if local_path:
+        cfg.local_path = local_path
+
+    r = redis.from_url(get_config().system.redis.url, db=get_config().system.redis.db, decode_responses=True)
+    entries = get_ledger_entries(r, incident_id)
+    if not entries:
+        console.print(f"[red]No ledger entries found in Redis for '{incident_id}'.[/red]")
+        raise typer.Exit(code=1)
+
+    try:
+        result = build_archiver(cfg).export(incident_id=incident_id, entries=entries)
+    except FileExistsError as exc:
+        console.print(f"[yellow]{exc}[/yellow]")
+        raise typer.Exit(code=1)
+
+    console.print(
+        f"[green]Exported {result['manifest']['entry_count']} entries ({result['backend']}): "
+        f"{result['manifest_path']}[/green]"
+    )
+
+
+@ledger_app.command("verify")
+def ledger_verify(
+    incident_id: str = typer.Argument(..., help="Incident ID to verify in the WORM archive."),
+    backend: Optional[str] = typer.Option(None, "--backend", help="Override archive backend name."),
+    local_path: Optional[str] = typer.Option(None, "--local-path", help="Override local archive directory."),
+):
+    """Verify hash-chain, bundle SHA-256, and optional HMAC signature of a WORM ledger archive."""
+    from shared.ledger.archive import build_archiver
+
+    cfg = get_config().system.ledger.archive.model_copy(deep=True)
+    if backend:
+        cfg.backend = backend
+    if local_path:
+        cfg.local_path = local_path
+
+    ok, errors = build_archiver(cfg).verify(incident_id, signing_key=cfg.signing_key)
+    if ok:
+        console.print(f"[green][OK] WORM archive verified for '{incident_id}'.[/green]")
+        return
+
+    for err in errors:
+        console.print(f"[red]  - {err}[/red]")
+    raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

@@ -167,6 +167,19 @@ def load_system_config(config_path: Optional[Union[str, Path]] = None) -> System
             config.ledger.redis_ttl_seconds = int(os.environ["AEGIS_REDIS_TTL_SECONDS"])
         except ValueError:
             pass
+    if os.getenv("AEGIS_LEDGER_ARCHIVE_ENABLED"):
+        config.ledger.archive.enabled = os.environ["AEGIS_LEDGER_ARCHIVE_ENABLED"].lower() in ("1", "true", "yes")
+    if os.getenv("AEGIS_LEDGER_ARCHIVE_BACKEND"):
+        config.ledger.archive.backend = os.environ["AEGIS_LEDGER_ARCHIVE_BACKEND"]
+    if os.getenv("AEGIS_LEDGER_ARCHIVE_LOCAL_PATH"):
+        config.ledger.archive.local_path = os.environ["AEGIS_LEDGER_ARCHIVE_LOCAL_PATH"]
+    if os.getenv("AEGIS_LEDGER_SIGNING_KEY"):
+        config.ledger.archive.signing_key = os.environ["AEGIS_LEDGER_SIGNING_KEY"]
+    if os.getenv("AEGIS_LEDGER_ARCHIVE_RETENTION_DAYS"):
+        try:
+            config.ledger.archive.retention_days = int(os.environ["AEGIS_LEDGER_ARCHIVE_RETENTION_DAYS"])
+        except ValueError as exc:
+            logger.warning("Invalid AEGIS_LEDGER_ARCHIVE_RETENTION_DAYS: %s", exc)
     if os.getenv("AEGIS_SNAPSHOT_PATH"):
         config.topology.snapshot_path = os.environ["AEGIS_SNAPSHOT_PATH"]
 

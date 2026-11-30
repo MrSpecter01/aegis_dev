@@ -292,27 +292,129 @@ def canonicalize_tool_name(tool_name: str, sag_config: Optional[Any] = None) -> 
     return cleaned
 
 
+_CLAIM_EXECUTION_LUA = """
+local raw_halt = redis.call("GET", KEYS[1])
+if raw_halt then
+  local ok, parsed = pcall(cjson.decode, raw_halt)
+  if (not ok) or (type(parsed) ~= "table") or (parsed["paused"] ~= false) then
+    return "ERR:HALTED"
+  end
+end
+local cur_epoch = tonumber(redis.call("GET", KEYS[2]) or "0") or 0
+local raw_act = redis.call("GET", KEYS[3])
+if raw_act then
+  local ok_act, act = pcall(cjson.decode, raw_act)
+  if ok_act and type(act) == "table" then
+    local exp_ep = act["approved_halt_epoch"]
+    if exp_ep == nil then
+      exp_ep = act["halt_epoch"]
+    end
+    if exp_ep ~= nil and tonumber(exp_ep) ~= cur_epoch then
+      return "ERR:EPOCH_MISMATCH:" .. tostring(exp_ep) .. ":" .. tostring(cur_epoch)
+    end
+  end
+end
+local claimed = redis.call("SET", KEYS[4], ARGV[1], "EX", tonumber(ARGV[2]), "NX")
+if not claimed then
+  return "ERR:REPLAY"
+end
+redis.call("SET", KEYS[5], ARGV[1], "EX", tonumber(ARGV[3]))
+return "OK"
+"""
+
+
 async def claim_action_execution(
     redis_client: Any,
     incident_id: str,
     action_id: str,
     tool_name: str,
     ttl_seconds: int = 86400,
+    lease_seconds: int = 30,
 ) -> str:
-    """Atomically claim one-time execution for an approved (incident, action, tool) tuple."""
+    """Atomically verify halt/epoch, claim one-time execution, and issue a short execution lease."""
+    from shared.sag.halt import (
+        GLOBAL_HALT_EPOCH_KEY,
+        GLOBAL_HALT_KEY,
+        assert_not_globally_halted,
+        get_halt_epoch,
+    )
+
     if redis_client is None:
         raise PermissionError("Redis client is not available to claim action execution")
 
     canonical = canonicalize_tool_name(tool_name)
     claim_key = f"incident:{incident_id}:action:{action_id}:claimed:{canonical}"
+    lease_key = f"incident:{incident_id}:action:{action_id}:lease:{canonical}"
+    action_key = f"incident:{incident_id}:action:{action_id}"
     nonce = uuid.uuid4().hex
     payload = json.dumps({
         "nonce": nonce,
         "tool": canonical,
+        "lease_seconds": lease_seconds,
         "claimed_at": datetime.now(timezone.utc).isoformat(),
     })
 
-    has_pool = getattr(redis_client, "connection_pool", None) is not None
+    has_pool = (
+        getattr(redis_client, "connection_pool", None) is not None
+        and type(redis_client).__module__.startswith("redis.")
+    )
+    if has_pool and callable(getattr(redis_client, "eval", None)):
+        eval_fn = getattr(redis_client, "eval")
+        eval_args = (
+            _CLAIM_EXECUTION_LUA,
+            5,
+            GLOBAL_HALT_KEY,
+            GLOBAL_HALT_EPOCH_KEY,
+            action_key,
+            claim_key,
+            lease_key,
+            payload,
+            str(ttl_seconds),
+            str(lease_seconds),
+        )
+        if asyncio.iscoroutinefunction(eval_fn):
+            res = await eval_fn(*eval_args)
+        else:
+            res = await asyncio.to_thread(eval_fn, *eval_args)
+            if inspect.isawaitable(res):
+                res = await res
+        if isinstance(res, (bytes, bytearray)):
+            res = res.decode("utf-8")
+        if res == "ERR:HALTED":
+            raise PermissionError(f"System is in global standby. Write tool '{tool_name}' blocked.")
+        if isinstance(res, str) and res.startswith("ERR:EPOCH_MISMATCH:"):
+            raise PermissionError(
+                f"Action '{action_id}' approval invalidated by halt epoch transition ({res})."
+            )
+        if res == "ERR:REPLAY":
+            raise PermissionError(
+                f"Action '{action_id}' for tool '{canonical}' has already been executed (replay blocked)."
+            )
+        if res != "OK":
+            raise PermissionError(f"Unexpected atomic claim response for '{action_id}': {res}")
+        return nonce
+
+    await assert_not_globally_halted(redis_client, tool_name=tool_name)
+    raw_action = await _redis_get(redis_client, action_key)
+    if raw_action:
+        if isinstance(raw_action, (bytes, bytearray)):
+            raw_action = raw_action.decode("utf-8")
+        try:
+            act_data = json.loads(raw_action) if isinstance(raw_action, str) else raw_action
+        except Exception:
+            act_data = None
+        if isinstance(act_data, dict):
+            expected_epoch = act_data.get("approved_halt_epoch")
+            if expected_epoch is None:
+                expected_epoch = act_data.get("halt_epoch")
+            if expected_epoch is not None:
+                cur_epoch = await get_halt_epoch(redis_client, strict=False)
+                if int(expected_epoch) != cur_epoch:
+                    raise PermissionError(
+                        f"Action '{action_id}' approval invalidated by halt epoch transition "
+                        f"(approved epoch {expected_epoch} != current epoch {cur_epoch})."
+                    )
+
     store_dict = getattr(redis_client, "store", None)
     if not has_pool and isinstance(store_dict, dict):
         if claim_key in store_dict:
@@ -320,6 +422,7 @@ async def claim_action_execution(
                 f"Action '{action_id}' for tool '{canonical}' has already been executed (replay blocked)."
             )
         redis_client.set(claim_key, payload, ex=ttl_seconds)
+        redis_client.set(lease_key, payload, ex=lease_seconds)
         return nonce
 
     set_fn = getattr(redis_client, "set", None)
@@ -328,10 +431,16 @@ async def claim_action_execution(
 
     if asyncio.iscoroutinefunction(set_fn):
         claimed = await redis_client.set(claim_key, payload, nx=True, ex=ttl_seconds)
+        if claimed:
+            await redis_client.set(lease_key, payload, ex=lease_seconds)
     else:
         claimed = await asyncio.to_thread(set_fn, claim_key, payload, nx=True, ex=ttl_seconds)
         if inspect.isawaitable(claimed):
             claimed = await claimed
+        if claimed:
+            lease_res = await asyncio.to_thread(set_fn, lease_key, payload, ex=lease_seconds)
+            if inspect.isawaitable(lease_res):
+                await lease_res
 
     if not claimed:
         raise PermissionError(

@@ -47,8 +47,12 @@ class Phase3WorkerService:
         redis_url = self.config.system.redis.url
         self.redis = redis_client or redis.from_url(redis_url, decode_responses=True)
         set_audit_redis_client(self.redis)
-        from langgraph.checkpoint.memory import MemorySaver
-        self.checkpointer = MemorySaver()
+        from shared.harness.checkpointer import build_checkpointer
+
+        self.checkpointer = build_checkpointer(
+            self.redis,
+            ttl_seconds=getattr(getattr(self.config.system, "ledger", None), "redis_ttl_seconds", 86400),
+        )
         self.graph = graph or create_scribe_graph(
             redis_client=self.redis,
             checkpointer=self.checkpointer,
