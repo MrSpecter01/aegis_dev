@@ -1,5 +1,8 @@
-from typing import Optional, List, Any, Union
+import logging
 import os
+from typing import Optional, List, Any, Union
+
+logger = logging.getLogger(__name__)
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models.chat_models import BaseChatModel

@@ -1,9 +1,19 @@
+import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 import httpx
 from mcp.server.fastmcp import FastMCP
 
 from shared.config.loader import ConfigManager
+
+
+def _resolve_argocd_verify_ssl() -> Union[bool, str]:
+    ca_bundle = (os.getenv("AEGIS_ARGOCD_CA_BUNDLE") or "").strip()
+    if ca_bundle:
+        return ca_bundle
+    if (os.getenv("AEGIS_ARGOCD_TLS_INSECURE") or "").strip().lower() in ("1", "true", "yes"):
+        return False
+    return True
 
 APP_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9][-a-zA-Z0-9_.]*[a-zA-Z0-9]$|^[a-zA-Z0-9]$")
 
@@ -105,7 +115,7 @@ async def argocd_get_app_status(
 
     if client:
         return await _execute(client)
-    async with httpx.AsyncClient(verify=False) as new_client:
+    async with httpx.AsyncClient(verify=_resolve_argocd_verify_ssl()) as new_client:
         return await _execute(new_client)
 
 
@@ -182,7 +192,7 @@ async def argocd_get_sync_history(
 
     if client:
         return await _execute(client)
-    async with httpx.AsyncClient(verify=False) as new_client:
+    async with httpx.AsyncClient(verify=_resolve_argocd_verify_ssl()) as new_client:
         return await _execute(new_client)
 
 

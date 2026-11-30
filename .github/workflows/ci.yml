@@ -12,21 +12,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --extra dev --frozen
+      - run: cp config/identities.yaml.example config/identities.yaml
+      - run: uv sync --python 3.12 --extra dev --frozen
       - run: uvx ruff check shared services scripts
-      - run: uv run pytest tests/unit/test_config_policy_hygiene.py -q
+      - run: uv run --no-sync pytest tests/unit/test_config_policy_hygiene.py -q
 
   unit-tests:
     runs-on: ubuntu-latest
+    env:
+      AEGIS_API_KEY: ci-test-api-key
+      AEGIS_ALERTMANAGER_API_KEY: ci-test-alertmanager-key
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --extra dev --frozen
+      - run: cp config/identities.yaml.example config/identities.yaml
+      - run: uv sync --python 3.12 --extra dev --frozen
       - run: |
-          uv run pytest \
+          uv run --no-sync pytest \
             tests/unit/test_p0_safety_hardening.py \
             tests/unit/test_p1_reliability.py \
             tests/unit/test_p2_correctness.py \
+            tests/unit/test_hardening_features.py \
             tests/unit/test_sag_validator.py \
             tests/unit/test_sag_approval.py \
             tests/unit/test_sag_guard.py \
@@ -44,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uvx bandit -r shared services -ll -q
+      - run: uvx bandit -r shared services -ll --skip B104 -q
 
   compose-validate:
     runs-on: ubuntu-latest

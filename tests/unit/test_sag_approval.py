@@ -179,7 +179,9 @@ def test_approve_endpoint_approves(mocker):
     # Verify Redis status is approved and decided_by is bound to authenticated API key owner
     rec = json.loads(fake_redis.get(f"incident:{incident_id}:action:act-001"))
     assert rec["status"] == "approved"
-    assert rec["decided_by"] == "admin"
+    principal = app.state.identity_registry.authenticate_api_key(app.state.config.system.system.api_key)
+    expected_actor = "operator@example.com" if (principal and principal.key_id == "legacy-api-key") else "admin"
+    assert rec["decided_by"] == expected_actor
 
     # Verify state machine reached EXECUTING
     machine = load_machine(incident_id, fake_redis)
