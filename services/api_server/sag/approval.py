@@ -11,7 +11,7 @@ import redis
 
 from shared.config.loader import ConfigManager
 from shared.models.actions import ActionProposal, ApprovalRequest
-from shared.sag.halt import GLOBAL_HALT_EPOCH_KEY, get_halt_epoch, get_halt_epoch_sync
+from shared.sag.halt import GLOBAL_HALT_EPOCH_KEY, _parse_epoch_value, get_halt_epoch, get_halt_epoch_sync
 from shared.sag.validator import is_record_expired
 
 logger = logging.getLogger("aegis.sag.approval")
@@ -103,7 +103,7 @@ async def emit_approval_request(
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=timeout_seconds)
 
     status = "approved" if auto_approve else "pending"
-    halt_epoch = await get_halt_epoch(redis_client, strict=False)
+    halt_epoch = await get_halt_epoch(redis_client, strict=True) if redis_client is not None else 0
     record: Dict[str, Any] = {
         "action_id": act_id,
         "incident_id": incident_id,
@@ -515,9 +515,11 @@ def atomic_decide_action(
                     pipe.watch(action_key, GLOBAL_HALT_EPOCH_KEY)
                     raw = pipe.get(action_key)
                     raw_ep = pipe.get(GLOBAL_HALT_EPOCH_KEY)
-                    if isinstance(raw_ep, (bytes, bytearray)):
-                        raw_ep = raw_ep.decode("utf-8")
-                    current_epoch = int(raw_ep) if raw_ep is not None and str(raw_ep).strip().lstrip("-").isdigit() else 0
+                    try:
+                        current_epoch = _parse_epoch_value(raw_ep)
+                    except ValueError as exc:
+                        pipe.unwatch()
+                        return "corrupt", None, f"Corrupt global halt epoch: {exc}"
                     outcome, updated, detail = _apply_decision_transition(
                         raw,
                         action_id=action_id,
@@ -556,7 +558,10 @@ def atomic_decide_action(
 
     with _DECISION_LOCK:
         raw = redis_client.get(action_key)
-        current_epoch = get_halt_epoch_sync(redis_client, strict=False)
+        try:
+            current_epoch = get_halt_epoch_sync(redis_client, strict=True)
+        except PermissionError as exc:
+            return "corrupt", None, str(exc)
         outcome, updated, detail = _apply_decision_transition(
             raw,
             action_id=action_id,

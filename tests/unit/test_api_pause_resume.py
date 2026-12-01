@@ -28,6 +28,11 @@ def mock_redis():
             self.storage[key] = value
             return True
 
+        def incr(self, key):
+            cur = int(self.storage.get(key, 0)) + 1
+            self.storage[key] = str(cur)
+            return cur
+
         def rpush(self, key, *values):
             if key not in self.storage:
                 self.storage[key] = []

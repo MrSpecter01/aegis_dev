@@ -230,6 +230,7 @@ async def test_emit_record_consumed_by_notifier(notifier, mock_bot):
     from shared.models.actions import ActionProposal, ActionPlanItem
 
     mock_redis = AsyncMock()
+    mock_redis.get.return_value = None
     proposal = ActionProposal(
         incident_id="inc-prop-99",
         confidence=0.88,

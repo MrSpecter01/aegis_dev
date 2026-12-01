@@ -191,3 +191,79 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
             )
 
         return response
+
+
+class PayloadSizeLimitMiddleware:
+    """Pure ASGI middleware enforcing max_payload_bytes before JSON parsing on /v1/alerts/ingest."""
+
+    def __init__(self, app, default_max_bytes: int = 262144) -> None:
+        self.app = app
+        self.default_max_bytes = default_max_bytes
+
+    def _resolve_limit(self, scope: dict) -> int:
+        app_obj = scope.get("app")
+        cfg = getattr(getattr(app_obj, "state", None), "config", None) if app_obj is not None else None
+        sys_cfg = getattr(cfg, "system", cfg) if cfg is not None else None
+        ing_cfg = getattr(sys_cfg, "ingestion", None) if sys_cfg is not None else None
+        val = getattr(ing_cfg, "max_payload_bytes", None) if ing_cfg is not None else None
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+        return self.default_max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope.get("type") != "http"
+            or scope.get("method", "").upper() != "POST"
+            or scope.get("path", "").rstrip("/") != "/v1/alerts/ingest"
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        limit = self._resolve_limit(scope)
+        for header_name, header_val in scope.get("headers", []):
+            if header_name.lower() == b"content-length":
+                try:
+                    content_length = int(header_val.decode("ascii").strip())
+                except ValueError:
+                    resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header"})
+                    await resp(scope, receive, send)
+                    return
+                if content_length > limit:
+                    resp = JSONResponse(
+                        status_code=413,
+                        content={"detail": f"Payload size {content_length} bytes exceeds maximum allowed {limit} bytes"},
+                    )
+                    await resp(scope, receive, send)
+                    return
+
+        chunks: list[bytes] = []
+        total_bytes = 0
+        more_body = True
+        while more_body:
+            message = await receive()
+            if message.get("type") != "http.request":
+                break
+            chunk = message.get("body", b"")
+            if chunk:
+                total_bytes += len(chunk)
+                if total_bytes > limit:
+                    resp = JSONResponse(
+                        status_code=413,
+                        content={"detail": f"Payload size {total_bytes} bytes exceeds maximum allowed {limit} bytes"},
+                    )
+                    await resp(scope, receive, send)
+                    return
+                chunks.append(chunk)
+            more_body = bool(message.get("more_body", False))
+
+        buffered_body = b"".join(chunks)
+        sent_body = False
+
+        async def _replay_receive():
+            nonlocal sent_body
+            if not sent_body:
+                sent_body = True
+                return {"type": "http.request", "body": buffered_body, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        await self.app(scope, _replay_receive, send)

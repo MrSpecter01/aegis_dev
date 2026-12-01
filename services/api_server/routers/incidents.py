@@ -168,14 +168,39 @@ return count
 
 
 @router.post("/alerts/ingest")
-async def ingest_alert(request: Request, payload: Dict[str, Any]):
+async def ingest_alert(request: Request):
     max_payload_bytes, max_batch, rate_limit_per_min = _resolve_ingestion_limits(request)
-    raw_body = await request.body()
-    if len(raw_body) > max_payload_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Payload size {len(raw_body)} bytes exceeds maximum allowed {max_payload_bytes} bytes",
-        )
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            cl_val = int(content_length.strip())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header") from exc
+        if cl_val > max_payload_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Payload size {cl_val} bytes exceeds maximum allowed {max_payload_bytes} bytes",
+            )
+
+    chunks: list[bytes] = []
+    total_bytes = 0
+    async for chunk in request.stream():
+        if chunk:
+            total_bytes += len(chunk)
+            if total_bytes > max_payload_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Payload size {total_bytes} bytes exceeds maximum allowed {max_payload_bytes} bytes",
+                )
+            chunks.append(chunk)
+
+    raw_body = b"".join(chunks)
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Payload must be a JSON object")
 
     alerts = payload.get("alerts", [])
     if not isinstance(alerts, list) or not alerts:
@@ -337,7 +362,7 @@ async def get_incident_detail(incident_id: str, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
     incident_id = incident.get("incident_id", incident_id)
 
     if redis_client is not None:
@@ -376,7 +401,7 @@ async def get_incident_report(incident_id: str, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
     incident_id = incident.get("incident_id", incident_id)
 
     candidate_paths = [
@@ -416,7 +441,7 @@ async def transition_incident(incident_id: str, req: TransitionRequest, request:
     await _verify_not_emergency_halt(redis_client)
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
     incident_id = incident.get("incident_id", incident_id)
         
     machine = load_machine(incident_id, redis_client)
@@ -461,7 +486,7 @@ async def escalate_incident(incident_id: str, req: EscalateRequest, request: Req
     await _verify_not_emergency_halt(redis_client)
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
     incident_id = incident.get("incident_id", incident_id)
         
     actor, actor_meta = resolve_request_actor(
@@ -485,7 +510,7 @@ async def close_incident(incident_id: str, req: CloseRequest, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
     incident_id = incident.get("incident_id", incident_id)
 
     actor, actor_meta = resolve_request_actor(
@@ -522,7 +547,7 @@ async def drop_incident(incident_id: str, req: DropRequest, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
     incident_id = incident.get("incident_id", incident_id)
 
     machine = load_machine(incident_id, redis_client)
@@ -572,7 +597,7 @@ async def pause_incident(incident_id: str, req: PauseRequest, request: Request):
     await _verify_not_emergency_halt(redis_client)
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
     incident_id = incident.get("incident_id", incident_id)
 
     actor, actor_meta = resolve_request_actor(
@@ -597,7 +622,7 @@ async def resume_incident(incident_id: str, req: ResumeRequest, request: Request
     await _verify_not_emergency_halt(redis_client)
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
     incident_id = incident.get("incident_id", incident_id)
 
     actor, actor_meta = resolve_request_actor(
@@ -655,7 +680,7 @@ async def resume_incident(incident_id: str, req: ResumeRequest, request: Request
 async def get_incident_action(incident_id: str, request: Request, action_id: Optional[str] = None):
     redis_client = getattr(request.app.state, "redis", None)
     if not redis_client:
-        raise HTTPException(status_code=404, detail="No action record found")
+        raise HTTPException(status_code=404, detail=f"No action record found for incident '{incident_id}'")
 
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if incident:
@@ -664,7 +689,7 @@ async def get_incident_action(incident_id: str, request: Request, action_id: Opt
     key = f"incident:{incident_id}:action:{action_id}" if action_id else f"incident:{incident_id}:action"
     raw = await asyncio.to_thread(redis_client.get, key)
     if not raw:
-        raise HTTPException(status_code=404, detail="No action record found")
+        raise HTTPException(status_code=404, detail=f"No action record found for incident '{incident_id}'")
 
     if isinstance(raw, (bytes, bytearray)):
         raw = raw.decode("utf-8")
@@ -682,7 +707,7 @@ async def approve_incident_action(incident_id: str, req: ApprovalDecisionRequest
     await _verify_not_emergency_halt(redis_client)
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
     incident_id = incident.get("incident_id", incident_id)
 
     decision = req.decision.strip().lower()
@@ -826,7 +851,7 @@ async def steer_incident(incident_id: str, req: SteerRequest, request: Request):
     await _verify_not_emergency_halt(redis_client)
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
     incident_id = incident.get("incident_id", incident_id)
 
     if not req.instruction or not req.instruction.strip():
@@ -896,7 +921,7 @@ async def get_incident_steering(incident_id: str, request: Request):
     redis_client = getattr(request.app.state, "redis", None)
     incident = await asyncio.to_thread(get_incident, redis_client, incident_id)
     if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
     incident_id = incident.get("incident_id", incident_id)
 
     from services.api_server.sag.approval import get_steering_instructions

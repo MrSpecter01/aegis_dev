@@ -24,7 +24,7 @@ def _parse_epoch_value(raw: Any) -> int:
     raise ValueError(f"Invalid halt epoch value: {raw!r}")
 
 
-def get_halt_epoch_sync(redis_client: Any, strict: bool = False) -> int:
+def get_halt_epoch_sync(redis_client: Any, strict: bool = True) -> int:
     """Read current monotonic global halt epoch counter."""
     if redis_client is None:
         if strict:
@@ -40,7 +40,7 @@ def get_halt_epoch_sync(redis_client: Any, strict: bool = False) -> int:
         return 0
 
 
-async def get_halt_epoch(redis_client: Any, strict: bool = False) -> int:
+async def get_halt_epoch(redis_client: Any, strict: bool = True) -> int:
     """Async-safe read of the monotonic global halt epoch counter."""
     if redis_client is None:
         if strict:
@@ -69,31 +69,23 @@ async def get_halt_epoch(redis_client: Any, strict: bool = False) -> int:
 async def bump_halt_epoch(redis_client: Any) -> int:
     """Atomically increment the global halt epoch on pause/resume transitions."""
     if redis_client is None:
-        return 0
+        raise PermissionError("Redis client unavailable to bump global halt epoch")
     incr_fn = getattr(redis_client, "incr", None)
-    if callable(incr_fn):
-        try:
-            if asyncio.iscoroutinefunction(incr_fn):
-                res = await incr_fn(GLOBAL_HALT_EPOCH_KEY)
-            else:
-                res = await asyncio.to_thread(incr_fn, GLOBAL_HALT_EPOCH_KEY)
-                if inspect.isawaitable(res):
-                    res = await res
-            if isinstance(res, int) and not isinstance(res, bool):
-                return res
-        except Exception as exc:
-            logger.warning("Redis INCR on %s failed, falling back: %s", GLOBAL_HALT_EPOCH_KEY, exc)
-
-    next_epoch = (await get_halt_epoch(redis_client, strict=False)) + 1
-    set_fn = getattr(redis_client, "set", None)
-    if callable(set_fn):
-        if asyncio.iscoroutinefunction(set_fn):
-            await set_fn(GLOBAL_HALT_EPOCH_KEY, str(next_epoch))
+    if not callable(incr_fn):
+        raise PermissionError("Redis client does not support atomic INCR for global halt epoch")
+    try:
+        if asyncio.iscoroutinefunction(incr_fn):
+            res = await incr_fn(GLOBAL_HALT_EPOCH_KEY)
         else:
-            res = await asyncio.to_thread(set_fn, GLOBAL_HALT_EPOCH_KEY, str(next_epoch))
+            res = await asyncio.to_thread(incr_fn, GLOBAL_HALT_EPOCH_KEY)
             if inspect.isawaitable(res):
-                await res
-    return next_epoch
+                res = await res
+    except Exception as exc:
+        raise PermissionError(f"Failed to atomically increment global halt epoch: {exc}") from exc
+
+    if isinstance(res, int) and not isinstance(res, bool):
+        return res
+    raise PermissionError(f"Unexpected non-integer INCR result for global halt epoch: {res!r}")
 
 
 def parse_global_halt_state(raw: Any) -> Tuple[bool, str, bool, Dict[str, Any]]:

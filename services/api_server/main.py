@@ -12,7 +12,7 @@ from shared.config.loader import ConfigManager
 
 logger = logging.getLogger("aegis.api_server")
 
-from services.api_server.middleware import APIKeyMiddleware
+from services.api_server.middleware import APIKeyMiddleware, PayloadSizeLimitMiddleware
 from services.api_server.routers.incidents import router as incidents_router
 from services.api_server.routers.config_routes import router as config_router
 from services.api_server.routers.drift import router as drift_router
@@ -179,6 +179,7 @@ def create_app(
         registry=registry,
         internal_mode=internal_mode,
     )
+    app.add_middleware(PayloadSizeLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

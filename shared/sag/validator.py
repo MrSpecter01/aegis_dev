@@ -519,7 +519,7 @@ async def claim_action_execution(
             if expected_epoch is None:
                 expected_epoch = act_data.get("halt_epoch")
             if expected_epoch is not None:
-                cur_epoch = await get_halt_epoch(redis_client, strict=False)
+                cur_epoch = await get_halt_epoch(redis_client, strict=True)
                 if int(expected_epoch) != cur_epoch:
                     raise PermissionError(
                         f"Action '{action_id}' approval invalidated by halt epoch transition "

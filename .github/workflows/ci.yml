@@ -27,23 +27,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: cp config/identities.yaml.example config/identities.yaml
       - run: uv sync --python 3.12 --extra dev --frozen
-      - run: |
-          uv run --no-sync pytest \
-            tests/unit/test_p0_safety_hardening.py \
-            tests/unit/test_p1_reliability.py \
-            tests/unit/test_p2_correctness.py \
-            tests/unit/test_hardening_features.py \
-            tests/unit/test_sag_validator.py \
-            tests/unit/test_sag_approval.py \
-            tests/unit/test_sag_guard.py \
-            tests/unit/test_ledger.py \
-            tests/unit/test_consumer.py \
-            tests/unit/test_correlator.py \
-            tests/unit/test_api_endpoints.py \
-            tests/unit/test_phase1_worker_service.py \
-            tests/unit/test_phase2_worker_service.py \
-            tests/unit/test_scribe_worker_service.py \
-            -q
+      - run: uv run --no-sync pytest tests/unit -q
 
   security-scan:
     runs-on: ubuntu-latest

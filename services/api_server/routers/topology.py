@@ -73,7 +73,7 @@ async def get_topology_node(node_id: str, request: Request):
     """Retrieve details for a single topology node."""
     store = getattr(request.app.state, "topology_store", None)
     if not store:
-        raise HTTPException(status_code=404, detail="Topology store not initialized")
+        raise HTTPException(status_code=503, detail="Topology store not initialized")
     node = get_node(store, node_id)
     if not node:
         raise HTTPException(status_code=404, detail=f"Topology node '{node_id}' not found")
