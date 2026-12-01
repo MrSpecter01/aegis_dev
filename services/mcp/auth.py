@@ -30,12 +30,21 @@ class MCPAuthMiddleware(BaseHTTPMiddleware):
         expected = _resolve_mcp_token(self._explicit_token)
         env_mode = (os.getenv("AEGIS_ENV") or "").strip().lower()
         if not expected:
-            if env_mode == "production":
-                return JSONResponse(
-                    {"detail": "MCP server misconfigured: AEGIS_MCP_AUTH_TOKEN required in production"},
-                    status_code=503,
-                )
-            return await call_next(request)
+            allow_unauth = (
+                (os.getenv("AEGIS_ALLOW_UNAUTHENTICATED_MCP") or "").strip().lower()
+                in ("1", "true", "yes")
+            )
+            if allow_unauth and env_mode != "production":
+                return await call_next(request)
+            return JSONResponse(
+                {
+                    "detail": (
+                        "MCP server misconfigured: AEGIS_MCP_AUTH_TOKEN is required "
+                        "(set AEGIS_ALLOW_UNAUTHENTICATED_MCP=true only for local dev)"
+                    )
+                },
+                status_code=503,
+            )
 
         auth_header = request.headers.get("Authorization") or ""
         bearer = auth_header[len("Bearer "):].strip() if auth_header.startswith("Bearer ") else ""

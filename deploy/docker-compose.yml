@@ -235,17 +235,16 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
-      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+      - AEGIS_ENV=${AEGIS_ENV:-development}
       - AEGIS_MCP_URL=http://aegis-mcp:9000/mcp
       - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_ALLOW_UNAUTHENTICATED_MCP=${AEGIS_ALLOW_UNAUTHENTICATED_MCP:-false}
       - AEGIS_API_KEY=${AEGIS_API_KEY:-aegis-secret-key-dev}
       - AEGIS_ALERTMANAGER_API_KEY=${AEGIS_ALERTMANAGER_API_KEY:-aegis-alertmanager-key-dev}
       - AEGIS_INTERNAL_API_PORT=8081
-      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
       - TELEGRAM_BOT_URL=http://aegis-telegram-bot:8088
       - KUBECONFIG_PATH=${KUBECONFIG_PATH:-}
       - AEGIS_LEDGER_ARCHIVE_ENABLED=${AEGIS_LEDGER_ARCHIVE_ENABLED:-false}
@@ -285,7 +284,9 @@ services:
       - REDIS_URL=redis://redis:6379
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      - AEGIS_ENV=${AEGIS_ENV:-development}
       - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_ALLOW_UNAUTHENTICATED_MCP=${AEGIS_ALLOW_UNAUTHENTICATED_MCP:-false}
       - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
       - KUBERNETES_URL=${KUBERNETES_URL:-}
@@ -327,9 +328,13 @@ services:
     container_name: aegis-prometheus-mcp
     command: ["python", "-m", "services.mcp.standalone", "--service", "prometheus"]
     ports:
-      - "9001:9001"
+      - "127.0.0.1:9001:9001"
     volumes:
       - ../config:/app/config:ro
+    environment:
+      - AEGIS_ENV=${AEGIS_ENV:-development}
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_ALLOW_UNAUTHENTICATED_MCP=${AEGIS_ALLOW_UNAUTHENTICATED_MCP:-false}
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:9001/health || exit 1"]
       interval: 10s
@@ -348,9 +353,13 @@ services:
     container_name: aegis-loki-mcp
     command: ["python", "-m", "services.mcp.standalone", "--service", "loki"]
     ports:
-      - "9002:9002"
+      - "127.0.0.1:9002:9002"
     volumes:
       - ../config:/app/config:ro
+    environment:
+      - AEGIS_ENV=${AEGIS_ENV:-development}
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_ALLOW_UNAUTHENTICATED_MCP=${AEGIS_ALLOW_UNAUTHENTICATED_MCP:-false}
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:9002/health || exit 1"]
       interval: 10s
@@ -369,9 +378,13 @@ services:
     container_name: aegis-tempo-mcp
     command: ["python", "-m", "services.mcp.standalone", "--service", "tempo"]
     ports:
-      - "9003:9003"
+      - "127.0.0.1:9003:9003"
     volumes:
       - ../config:/app/config:ro
+    environment:
+      - AEGIS_ENV=${AEGIS_ENV:-development}
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_ALLOW_UNAUTHENTICATED_MCP=${AEGIS_ALLOW_UNAUTHENTICATED_MCP:-false}
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:9003/health || exit 1"]
       interval: 10s
@@ -390,11 +403,14 @@ services:
     container_name: aegis-k8s-mcp
     command: ["python", "-m", "services.mcp.standalone", "--service", "kubernetes"]
     ports:
-      - "9004:9004"
+      - "127.0.0.1:9004:9004"
     volumes:
       - ../config:/app/config:ro
       - ./:/app/deploy:ro
     environment:
+      - AEGIS_ENV=${AEGIS_ENV:-development}
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_ALLOW_UNAUTHENTICATED_MCP=${AEGIS_ALLOW_UNAUTHENTICATED_MCP:-false}
       - KUBERNETES_URL=${KUBERNETES_URL:-}
       - KUBERNETES_TOKEN=${KUBERNETES_TOKEN:-}
       - KUBECONFIG_PATH=${KUBECONFIG_PATH:-}
@@ -416,10 +432,13 @@ services:
     container_name: aegis-argocd-mcp
     command: ["python", "-m", "services.mcp.standalone", "--service", "argocd"]
     ports:
-      - "9005:9005"
+      - "127.0.0.1:9005:9005"
     volumes:
       - ../config:/app/config:ro
     environment:
+      - AEGIS_ENV=${AEGIS_ENV:-development}
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_ALLOW_UNAUTHENTICATED_MCP=${AEGIS_ALLOW_UNAUTHENTICATED_MCP:-false}
       - ARGOCD_URL=${ARGOCD_URL:-}
       - ARGOCD_TOKEN=${ARGOCD_TOKEN:-}
     healthcheck:
@@ -440,10 +459,13 @@ services:
     container_name: aegis-github-mcp
     command: ["python", "-m", "services.mcp.standalone", "--service", "github"]
     ports:
-      - "9006:9006"
+      - "127.0.0.1:9006:9006"
     volumes:
       - ../config:/app/config:ro
     environment:
+      - AEGIS_ENV=${AEGIS_ENV:-development}
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_ALLOW_UNAUTHENTICATED_MCP=${AEGIS_ALLOW_UNAUTHENTICATED_MCP:-false}
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:9006/health || exit 1"]
@@ -472,6 +494,9 @@ services:
       - REDIS_URL=redis://redis:6379
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      - AEGIS_ENV=${AEGIS_ENV:-development}
+      - AEGIS_MCP_AUTH_TOKEN=${AEGIS_MCP_AUTH_TOKEN:-}
+      - AEGIS_ALLOW_UNAUTHENTICATED_MCP=${AEGIS_ALLOW_UNAUTHENTICATED_MCP:-false}
     depends_on:
       redis:
         condition: service_healthy

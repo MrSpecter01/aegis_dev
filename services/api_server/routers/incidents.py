@@ -158,6 +158,15 @@ def _resolve_ingestion_limits(request: Request) -> tuple[int, int, int]:
     )
 
 
+_RATE_LIMIT_LUA = """
+local count = redis.call("INCR", KEYS[1])
+if count == 1 then
+  redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1]))
+end
+return count
+"""
+
+
 @router.post("/alerts/ingest")
 async def ingest_alert(request: Request, payload: Dict[str, Any]):
     max_payload_bytes, max_batch, rate_limit_per_min = _resolve_ingestion_limits(request)
@@ -195,23 +204,57 @@ async def ingest_alert(request: Request, payload: Dict[str, Any]):
     redis_client = getattr(request.app.state, "redis", None)
     principal = getattr(request.state, "principal", None)
 
-    if redis_client is not None and hasattr(redis_client, "incr"):
-        identity = (principal.key_id or principal.id) if principal is not None else "anonymous"
-        bucket = f"ratelimit:ingest:{identity}:{int(time.time() // 60)}"
-        try:
-            count = await asyncio.to_thread(redis_client.incr, bucket)
-            if isinstance(count, int):
-                if count == 1 and hasattr(redis_client, "expire"):
-                    await asyncio.to_thread(redis_client.expire, bucket, 60)
-                if count > rate_limit_per_min:
-                    raise HTTPException(
-                        status_code=429,
-                        detail=f"Alert ingestion rate limit exceeded ({rate_limit_per_min}/min)",
-                    )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            logger.warning("Ingestion rate limit check skipped due to Redis error: %s", exc)
+    if redis_client is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Alert ingestion unavailable: Redis is not connected to enforce rate limits.",
+        )
+
+    identity = (principal.key_id or principal.id) if principal is not None else "anonymous"
+    bucket = f"ratelimit:ingest:{identity}:{int(time.time() // 60)}"
+    has_pool = (
+        getattr(redis_client, "connection_pool", None) is not None
+        and type(redis_client).__module__.startswith("redis.")
+    )
+    try:
+        if has_pool and callable(getattr(redis_client, "eval", None)):
+            eval_fn = getattr(redis_client, "eval")
+            if asyncio.iscoroutinefunction(eval_fn):
+                raw_count = await eval_fn(_RATE_LIMIT_LUA, 1, bucket, "60")
+            else:
+                raw_count = await asyncio.to_thread(eval_fn, _RATE_LIMIT_LUA, 1, bucket, "60")
+            count = int(raw_count)
+        elif hasattr(redis_client, "incr"):
+            incr_fn = getattr(redis_client, "incr")
+            if asyncio.iscoroutinefunction(incr_fn):
+                count = await incr_fn(bucket)
+            else:
+                count = await asyncio.to_thread(incr_fn, bucket)
+            if isinstance(count, int) and count == 1 and hasattr(redis_client, "expire"):
+                expire_fn = getattr(redis_client, "expire")
+                if asyncio.iscoroutinefunction(expire_fn):
+                    await expire_fn(bucket, 60)
+                else:
+                    await asyncio.to_thread(expire_fn, bucket, 60)
+        else:
+            raise HTTPException(
+                status_code=503,
+                detail="Alert ingestion unavailable: Redis rate-limit store does not support atomic counters.",
+            )
+
+        if isinstance(count, int) and not isinstance(count, bool) and count > rate_limit_per_min:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Alert ingestion rate limit exceeded ({rate_limit_per_min}/min)",
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Ingestion rate limit check failed due to Redis error: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Alert ingestion temporarily unavailable: rate-limit store error ({type(exc).__name__}).",
+        ) from exc
 
     allowed_ns = _resolve_allowed_namespaces(request)
 

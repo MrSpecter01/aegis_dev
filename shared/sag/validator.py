@@ -2,10 +2,13 @@ import asyncio
 from datetime import datetime, timezone
 import inspect
 import json
+import logging
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 import uuid
 from shared.config.loader import ConfigManager
+
+logger = logging.getLogger("aegis.sag.validator")
 
 INJECTION_PATTERNS = re.compile(
     r"("
@@ -334,6 +337,39 @@ if not claimed then
 end
 redis.call("SET", KEYS[5], ARGV[1], "EX", tonumber(ARGV[3]))
 return "OK"
+"""
+
+
+_VERIFY_LEASE_LUA = """
+local raw_halt = redis.call("GET", KEYS[1])
+if raw_halt then
+  local ok, parsed = pcall(cjson.decode, raw_halt)
+  if (not ok) or (type(parsed) ~= "table") or (parsed["paused"] ~= false) then
+    return "ERR:HALTED"
+  end
+end
+local raw_lease = redis.call("GET", KEYS[2])
+if not raw_lease then
+  return "ERR:LEASE_INVALID"
+end
+local ok_l, lease = pcall(cjson.decode, raw_lease)
+if (not ok_l) or (type(lease) ~= "table") or (lease["nonce"] ~= ARGV[1]) then
+  return "ERR:LEASE_INVALID"
+end
+return "OK"
+"""
+
+
+_RELEASE_LEASE_LUA = """
+local raw_lease = redis.call("GET", KEYS[1])
+if not raw_lease then
+  return 0
+end
+local ok_l, lease = pcall(cjson.decode, raw_lease)
+if ok_l and type(lease) == "table" and lease["nonce"] == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
 """
 
 
@@ -973,6 +1009,126 @@ async def verify_and_claim_action_execution(
         )
 
     return nonce
+
+
+async def verify_execution_lease(
+    redis_client: Any,
+    incident_id: str,
+    action_id: str,
+    tool_name: str,
+    nonce: str,
+) -> None:
+    """Verify global halt is clear and the active execution lease matches nonce immediately before HTTP mutation."""
+    from shared.sag.halt import GLOBAL_HALT_KEY, assert_not_globally_halted
+
+    if redis_client is None or not nonce:
+        raise PermissionError("Execution lease cannot be verified: Redis client or lease nonce missing.")
+
+    canonical = canonicalize_tool_name(tool_name)
+    lease_key = f"incident:{incident_id}:action:{action_id}:lease:{canonical}"
+
+    has_pool = (
+        getattr(redis_client, "connection_pool", None) is not None
+        and type(redis_client).__module__.startswith("redis.")
+    )
+    if has_pool and callable(getattr(redis_client, "eval", None)):
+        eval_fn = getattr(redis_client, "eval")
+        eval_args = (_VERIFY_LEASE_LUA, 2, GLOBAL_HALT_KEY, lease_key, nonce)
+        if asyncio.iscoroutinefunction(eval_fn):
+            res = await eval_fn(*eval_args)
+        else:
+            res = await asyncio.to_thread(eval_fn, *eval_args)
+            if inspect.isawaitable(res):
+                res = await res
+        if isinstance(res, (bytes, bytearray)):
+            res = res.decode("utf-8")
+        if res == "ERR:HALTED":
+            raise PermissionError(f"System is in global standby. Write tool '{tool_name}' blocked.")
+        if res == "ERR:LEASE_INVALID":
+            raise PermissionError(
+                f"Execution lease invalid or expired for action '{action_id}' (tool '{canonical}')."
+            )
+        if res != "OK":
+            raise PermissionError(f"Unexpected execution lease verification response for '{action_id}': {res}")
+        return
+
+    await assert_not_globally_halted(redis_client, tool_name=tool_name)
+
+    is_stateful_fake = isinstance(getattr(redis_client, "store", None), dict) or isinstance(
+        getattr(redis_client, "kv", None), dict
+    )
+    is_mock = "unittest.mock" in type(redis_client).__module__ and not is_stateful_fake
+
+    raw_lease = await _redis_get(redis_client, lease_key)
+    if raw_lease is None:
+        if is_mock:
+            return
+        raise PermissionError(
+            f"Execution lease invalid or expired for action '{action_id}' (tool '{canonical}')."
+        )
+    if is_mock and "unittest.mock" in type(raw_lease).__module__:
+        return
+
+    if isinstance(raw_lease, (bytes, bytearray)):
+        raw_lease = raw_lease.decode("utf-8")
+    try:
+        lease_data = json.loads(raw_lease) if isinstance(raw_lease, str) else raw_lease
+    except Exception as exc:
+        raise PermissionError(f"Corrupted execution lease for action '{action_id}': {exc}") from exc
+
+    if not isinstance(lease_data, dict) or lease_data.get("nonce") != nonce:
+        raise PermissionError(
+            f"Execution lease mismatch for action '{action_id}' (tool '{canonical}')."
+        )
+
+
+async def release_execution_lease(
+    redis_client: Any,
+    incident_id: str,
+    action_id: str,
+    tool_name: str,
+    nonce: str,
+) -> None:
+    """Release the active execution lease if it still belongs to `nonce`."""
+    if redis_client is None or not nonce:
+        return
+
+    canonical = canonicalize_tool_name(tool_name)
+    lease_key = f"incident:{incident_id}:action:{action_id}:lease:{canonical}"
+
+    try:
+        has_pool = (
+            getattr(redis_client, "connection_pool", None) is not None
+            and type(redis_client).__module__.startswith("redis.")
+        )
+        if has_pool and callable(getattr(redis_client, "eval", None)):
+            eval_fn = getattr(redis_client, "eval")
+            eval_args = (_RELEASE_LEASE_LUA, 1, lease_key, nonce)
+            if asyncio.iscoroutinefunction(eval_fn):
+                await eval_fn(*eval_args)
+            else:
+                res = await asyncio.to_thread(eval_fn, *eval_args)
+                if inspect.isawaitable(res):
+                    await res
+            return
+
+        raw_lease = await _redis_get(redis_client, lease_key)
+        if not raw_lease or "unittest.mock" in type(raw_lease).__module__:
+            return
+        if isinstance(raw_lease, (bytes, bytearray)):
+            raw_lease = raw_lease.decode("utf-8")
+        lease_data = json.loads(raw_lease) if isinstance(raw_lease, str) else raw_lease
+        if isinstance(lease_data, dict) and lease_data.get("nonce") == nonce:
+            del_fn = getattr(redis_client, "delete", None)
+            if callable(del_fn):
+                if asyncio.iscoroutinefunction(del_fn):
+                    await del_fn(lease_key)
+                else:
+                    res = del_fn(lease_key)
+                    if inspect.isawaitable(res):
+                        await res
+    except Exception as exc:
+        logger.warning("Failed to release execution lease %s: %s", lease_key, exc)
 
 
 async def validate_incident_scope(

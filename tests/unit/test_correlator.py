@@ -20,7 +20,15 @@ class CorrelatorFakeRedis(redis.Redis):
         self.expirations = {}
 
     def set(self, key, value, *args, **kwargs):
+        nx = kwargs.get("nx", False)
+        if nx and key in self.store:
+            return False
         self.store[key] = value
+        if kwargs.get("ex") is not None:
+            self.expirations[key] = int(kwargs["ex"])
+        elif kwargs.get("px") is not None:
+            self.expirations[key] = max(1, int(kwargs["px"] // 1000))
+        return True
 
     def get(self, key):
         return self.store.get(key)

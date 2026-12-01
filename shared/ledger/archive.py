@@ -1,4 +1,4 @@
-"""Modular Write-Once-Read-Many (WORM) archive exporters for Aegis ledgers."""
+"""Modular tamper-evident and WORM archive exporters for Aegis ledgers."""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ import hmac
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple, runtime_checkable
+import uuid
 
 from shared.config.schemas import LedgerArchiveConfig
 from shared.ledger.writer import GENESIS_HASH, verify_ledger_chain
@@ -86,7 +88,7 @@ class LedgerArchiver(Protocol):
 
 
 class LocalWormArchiver:
-    """Write-once, read-only local filesystem ledger archiver."""
+    """Tamper-evident local filesystem ledger archiver (not hardware/object-lock WORM)."""
 
     def __init__(self, config: LedgerArchiveConfig) -> None:
         self.config = config
@@ -98,6 +100,30 @@ class LocalWormArchiver:
             raise ValueError(f"Invalid incident_id for archive path: '{incident_id}'")
         return self.base_dir / safe_id
 
+    @staticmethod
+    def _write_and_fsync(path: Path, content: str) -> None:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    @staticmethod
+    def _cleanup_staging(staging_dir: Path) -> None:
+        if not staging_dir.exists():
+            return
+        for root, dirs, files in os.walk(staging_dir):
+            for name in files:
+                try:
+                    os.chmod(Path(root) / name, stat.S_IREAD | stat.S_IWRITE)
+                except OSError:
+                    pass
+            for name in dirs:
+                try:
+                    os.chmod(Path(root) / name, stat.S_IRWXU)
+                except OSError:
+                    pass
+        shutil.rmtree(staging_dir, ignore_errors=True)
+
     def export(
         self,
         incident_id: str,
@@ -105,59 +131,91 @@ class LocalWormArchiver:
         report: Optional[IncidentReport] = None,
         topology_snapshot: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Write write-once archive bundle (`ledger_full.json`, `manifest.json`, optional artifacts)."""
+        """Atomically stage and publish a tamper-evident local archive bundle."""
+        env_mode = (os.getenv("AEGIS_ENV") or "").strip().lower()
+        require_key = env_mode == "production" or bool(getattr(self.config, "require_signing_key", False))
+        if require_key and not (self.config.signing_key or "").strip():
+            raise ValueError("Ledger archive signing_key is required in production or enforced mode")
+
         inc_dir = self._incident_dir(incident_id)
-        manifest_path = inc_dir / "manifest.json"
-        if manifest_path.exists():
-            raise FileExistsError(
-                f"WORM archive already exists for incident '{incident_id}' at {manifest_path}"
+        if inc_dir.exists():
+            ok, errs = self.verify(incident_id)
+            if ok:
+                raise FileExistsError(
+                    f"Verified archive already exists for incident '{incident_id}' at {inc_dir}"
+                )
+            raise RuntimeError(
+                f"Existing archive directory for '{incident_id}' is partial or corrupt: {errs}"
             )
 
-        inc_dir.mkdir(parents=True, exist_ok=True)
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        staging_dir = self.base_dir / f".staging-{inc_dir.name}-{uuid.uuid4().hex[:12]}"
+        staging_dir.mkdir(parents=True, exist_ok=False)
         written_files: List[Path] = []
 
-        ledger_path = inc_dir / "ledger_full.json"
-        ledger_payload = [e.model_dump(mode="json") for e in entries]
-        ledger_path.write_text(json.dumps(ledger_payload, indent=2), encoding="utf-8")
-        written_files.append(ledger_path)
+        try:
+            ledger_path = staging_dir / "ledger_full.json"
+            ledger_payload = [e.model_dump(mode="json") for e in entries]
+            self._write_and_fsync(ledger_path, json.dumps(ledger_payload, indent=2))
+            written_files.append(ledger_path)
 
-        if report is not None:
-            report_path = inc_dir / "report.md"
-            md_text = getattr(report, "markdown_content", None)
-            if md_text:
-                report_path.write_text(md_text.strip() + "\n", encoding="utf-8")
-            else:
-                report_path.write_text(
-                    f"# Incident Report — {report.title}\n\n"
-                    f"- **Incident ID:** {report.incident_id}\n"
-                    f"- **Severity:** {report.severity}\n"
-                    f"- **Service:** {report.affected_service} ({report.affected_namespace})\n\n"
-                    f"## Root Cause Summary\n{report.root_cause_summary}\n",
-                    encoding="utf-8",
-                )
-            written_files.append(report_path)
+            if report is not None:
+                report_path = staging_dir / "report.md"
+                md_text = getattr(report, "markdown_content", None)
+                if md_text:
+                    report_text = md_text.strip() + "\n"
+                else:
+                    report_text = (
+                        f"# Incident Report — {report.title}\n\n"
+                        f"- **Incident ID:** {report.incident_id}\n"
+                        f"- **Severity:** {report.severity}\n"
+                        f"- **Service:** {report.affected_service} ({report.affected_namespace})\n\n"
+                        f"## Root Cause Summary\n{report.root_cause_summary}\n"
+                    )
+                self._write_and_fsync(report_path, report_text)
+                written_files.append(report_path)
 
-        if topology_snapshot is not None:
-            topo_path = inc_dir / "topology_snapshot.json"
-            topo_path.write_text(json.dumps(topology_snapshot, indent=2, default=str), encoding="utf-8")
-            written_files.append(topo_path)
+            if topology_snapshot is not None:
+                topo_path = staging_dir / "topology_snapshot.json"
+                self._write_and_fsync(topo_path, json.dumps(topology_snapshot, indent=2, default=str))
+                written_files.append(topo_path)
 
-        manifest = build_archive_manifest(
-            incident_id=incident_id,
-            entries=entries,
-            signing_key=self.config.signing_key,
-            retention_days=self.config.retention_days,
-        )
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        written_files.append(manifest_path)
+            manifest = build_archive_manifest(
+                incident_id=incident_id,
+                entries=entries,
+                signing_key=self.config.signing_key,
+                retention_days=self.config.retention_days,
+            )
+            staged_manifest_path = staging_dir / "manifest.json"
+            self._write_and_fsync(staged_manifest_path, json.dumps(manifest, indent=2))
+            written_files.append(staged_manifest_path)
 
-        if self.config.enforce_readonly:
-            ro_mode = stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH
-            for path in written_files:
-                os.chmod(path, ro_mode)
+            if self.config.enforce_readonly:
+                ro_mode = stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH
+                for path in written_files:
+                    os.chmod(path, ro_mode)
 
+            try:
+                os.rename(staging_dir, inc_dir)
+            except OSError as exc:
+                if inc_dir.exists():
+                    ok, errs = self.verify(incident_id)
+                    if ok:
+                        raise FileExistsError(
+                            f"Verified archive already exists for incident '{incident_id}' at {inc_dir}"
+                        ) from exc
+                    raise RuntimeError(
+                        f"Concurrent or partial archive directory exists for '{incident_id}': {errs}"
+                    ) from exc
+                raise
+        except Exception:
+            self._cleanup_staging(staging_dir)
+            raise
+
+        manifest_path = inc_dir / "manifest.json"
         return {
             "backend": "local",
+            "storage_semantics": "tamper_evident_local",
             "archive_dir": str(inc_dir),
             "manifest_path": str(manifest_path),
             "manifest": manifest,

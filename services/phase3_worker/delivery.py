@@ -142,6 +142,7 @@ async def deliver_report(
 
     worm_archive_result: Optional[Dict[str, Any]] = None
     archive_cfg = config.system.ledger.archive
+    archive_already_exists = False
     if archive_cfg.enabled:
         from shared.ledger.archive import build_archiver
 
@@ -153,14 +154,27 @@ async def deliver_report(
                 topology_snapshot=topology_snapshot,
             )
         except FileExistsError:
-            logger.info("WORM archive already exists for incident %s; preserving immutable bundle.", incident_id)
+            archive_already_exists = True
+            logger.info("Verified ledger archive already exists for incident %s; preserving bundle.", incident_id)
         except Exception as exc:
-            logger.warning("WORM archive export failed for incident %s: %s", incident_id, exc)
+            logger.error(
+                "Required ledger archive export failed for incident %s; blocking closure: %s",
+                incident_id,
+                exc,
+            )
+            return {
+                "disk_dir": str(out_dir),
+                "report_file": str(report_file),
+                "worm_archive": None,
+                "archive_error": str(exc),
+                "telegram_delivered": False,
+                "transition_successful": False,
+            }
 
     # 2. Control Plane API callback to advance state to CLOSED
     # The state machine's transition to CLOSED triggers notification dispatch to the bot, which sends report.md
     delivered_channels = ["disk"]
-    if worm_archive_result is not None:
+    if worm_archive_result is not None or archive_already_exists:
         delivered_channels.append(f"worm:{archive_cfg.backend}")
 
     transition_metadata = {

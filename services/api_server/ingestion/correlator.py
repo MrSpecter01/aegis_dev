@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import logging
+import threading
 from typing import Dict, List, Optional, Any, Set, Tuple
 import uuid
 
@@ -19,6 +20,13 @@ from services.api_server.topology.store import TopologyStore
 from services.api_server.topology.query import get_adjacent_services, get_node
 
 logger = logging.getLogger("aegis.ingestion.correlator")
+_IDEM_LOCK = threading.Lock()
+_RELEASE_IDEM_CLAIM_LUA = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+"""
 
 
 class AlertCorrelator:
@@ -255,6 +263,63 @@ class AlertCorrelator:
         is_chronic = recurrence_count >= threshold
         return is_chronic, recurrence_count, prior_within_window[-3:]
 
+    def _claim_idempotency(
+        self,
+        idem_key: str,
+        claim_token: str,
+        claim_ttl: int = 120,
+    ) -> Tuple[bool, Optional[str]]:
+        """Atomically claim an event_id before correlation, returning (claimed, existing_incident_id)."""
+        store = getattr(self.redis, "store", None)
+        is_real = (
+            getattr(self.redis, "connection_pool", None) is not None
+            and type(self.redis).__module__.startswith("redis.")
+        )
+        if not is_real and isinstance(store, dict):
+            with _IDEM_LOCK:
+                claimed = self.redis.set(idem_key, claim_token, nx=True, ex=claim_ttl)
+                if claimed:
+                    return True, None
+                existing = self.redis.get(idem_key)
+                if isinstance(existing, (bytes, bytearray)):
+                    existing = existing.decode("utf-8")
+                if not existing or str(existing).startswith("in_progress:"):
+                    return False, None
+                return False, str(existing)
+
+        claimed = self.redis.set(idem_key, claim_token, nx=True, ex=claim_ttl)
+        if claimed:
+            return True, None
+        existing = self.redis.get(idem_key)
+        if isinstance(existing, (bytes, bytearray)):
+            existing = existing.decode("utf-8")
+        if not existing or str(existing).startswith("in_progress:"):
+            return False, None
+        return False, str(existing)
+
+    def _finalize_idempotency(self, idem_key: Optional[str], incident_id: str) -> None:
+        if not idem_key:
+            return
+        self.redis.set(idem_key, incident_id, ex=self.config.fingerprint_ttl_seconds)
+
+    def _release_idempotency_claim(self, idem_key: Optional[str], claim_token: Optional[str]) -> None:
+        """Release an in-progress idempotency claim only if owned by claim_token."""
+        if not idem_key or not claim_token:
+            return
+        is_real = (
+            getattr(self.redis, "connection_pool", None) is not None
+            and type(self.redis).__module__.startswith("redis.")
+        )
+        if is_real and callable(getattr(self.redis, "eval", None)):
+            self.redis.eval(_RELEASE_IDEM_CLAIM_LUA, 1, idem_key, claim_token)
+            return
+        with _IDEM_LOCK:
+            cur = self.redis.get(idem_key)
+            if isinstance(cur, (bytes, bytearray)):
+                cur = cur.decode("utf-8")
+            if cur == claim_token and hasattr(self.redis, "delete"):
+                self.redis.delete(idem_key)
+
     async def process(
         self,
         raw_payload: Dict[str, Any],
@@ -266,16 +331,35 @@ class AlertCorrelator:
         Returns incident_id if processed/merged, or None if suppressed due to flapping.
         """
         idem_key = f"alert:idempotency:{event_id}" if event_id else None
+        claim_token: Optional[str] = None
         if idem_key:
-            cached_inc = self.redis.get(idem_key)
-            if cached_inc:
-                if isinstance(cached_inc, (bytes, bytearray)):
-                    cached_inc = cached_inc.decode("utf-8")
-                return str(cached_inc)
+            claim_token = f"in_progress:{uuid.uuid4().hex}"
+            claimed, existing_inc = self._claim_idempotency(idem_key, claim_token)
+            if not claimed:
+                return existing_inc
 
+        try:
+            return await self._process_claimed(
+                raw_payload=raw_payload,
+                ingest_meta=ingest_meta,
+                idem_key=idem_key,
+                claim_token=claim_token,
+            )
+        except Exception:
+            self._release_idempotency_claim(idem_key, claim_token)
+            raise
+
+    async def _process_claimed(
+        self,
+        raw_payload: Dict[str, Any],
+        ingest_meta: Optional[Dict[str, Any]],
+        idem_key: Optional[str],
+        claim_token: Optional[str],
+    ) -> Optional[str]:
         alerts_data = raw_payload.get("alerts", [])
         if not alerts_data:
             logger.warning("Received empty alerts payload")
+            self._release_idempotency_claim(idem_key, claim_token)
             return None
 
         parsed_alerts = [Alert.model_validate(a) for a in alerts_data]
@@ -335,6 +419,7 @@ class AlertCorrelator:
                                 self.redis.expire(idem_key, self.config.fingerprint_ttl_seconds)
                         return existing_inc_id
             logger.info("Ignoring resolved-only alert payload with no open incident")
+            self._release_idempotency_claim(idem_key, claim_token)
             return None
 
         if self.allowed_namespaces:
@@ -358,6 +443,7 @@ class AlertCorrelator:
                     )
             firing_alerts = in_scope
             if not firing_alerts:
+                self._release_idempotency_claim(idem_key, claim_token)
                 return None
 
         first_alert = firing_alerts[0]
@@ -378,6 +464,7 @@ class AlertCorrelator:
                 if grp:
                     grp.flapping = True
                     self.save_alert_group(existing_inc_id, grp)
+            self._release_idempotency_claim(idem_key, claim_token)
             return None
 
         # 2. Deduplication check (ignore closed/escalated/reporting incidents so re-alerts open fresh incidents)

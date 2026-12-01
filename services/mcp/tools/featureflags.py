@@ -10,11 +10,13 @@ from shared.sag.halt import assert_not_globally_halted
 from shared.sag.validator import (
     check_injection,
     get_redis_client,
+    release_execution_lease,
     validate_environment,
     validate_feature_flag_name,
     validate_incident_scope,
     verify_action_approved,
     verify_and_claim_action_execution,
+    verify_execution_lease,
 )
 
 
@@ -224,8 +226,9 @@ async def toggle_feature_flag(
         flags[clean_flag]["defaultVariant"] = target_variant
         config_data["flags"] = flags
 
+        lease_nonce: Optional[str] = None
         try:
-            await verify_and_claim_action_execution(
+            lease_nonce = await verify_and_claim_action_execution(
                 r_client,
                 incident_id,
                 action_id,
@@ -233,11 +236,18 @@ async def toggle_feature_flag(
                 target_resource=flag_name,
                 parameters=params_for_binding,
             )
+            await verify_execution_lease(
+                r_client, incident_id, action_id, tool_name="toggle_feature_flag", nonce=lease_nonce
+            )
+            write_resp = await c.post(write_url, json={"data": config_data}, timeout=10.0, **req_kwargs)
+            write_resp.raise_for_status()
         except PermissionError as exc:
             return {"success": False, "isError": True, "error": str(exc)}
-
-        write_resp = await c.post(write_url, json={"data": config_data}, timeout=10.0, **req_kwargs)
-        write_resp.raise_for_status()
+        finally:
+            if lease_nonce:
+                await release_execution_lease(
+                    r_client, incident_id, action_id, tool_name="toggle_feature_flag", nonce=lease_nonce
+                )
 
         return {
             "success": True,

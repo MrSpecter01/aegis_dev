@@ -191,16 +191,17 @@ def archive_incident_to_disk(
         with open(snapshot_file, "w", encoding="utf-8") as f:
             json.dump(snapshot, f, indent=2, default=str)
 
-    try:
-        archive_cfg = ConfigManager().system.ledger.archive
-        if archive_cfg.enabled and entries:
-            from shared.ledger.archive import build_archiver
+    archive_cfg = ConfigManager().system.ledger.archive
+    if archive_cfg.enabled and entries:
+        from shared.ledger.archive import build_archiver
 
+        try:
             build_archiver(archive_cfg).export(incident_id=incident_id, entries=entries)
-    except FileExistsError:
-        logger.debug("WORM archive already exists for %s; skipping overwrite.", incident_id)
-    except Exception as exc:
-        logger.warning("WORM archive export skipped for %s: %s", incident_id, exc)
+        except FileExistsError:
+            logger.debug("Verified ledger archive already exists for %s; skipping overwrite.", incident_id)
+        except Exception as exc:
+            logger.error("Required ledger archive export failed for %s: %s", incident_id, exc)
+            raise
 
     marker = dumped_marker or (snapshot.get("state", {}).get("updated_at") if isinstance(snapshot.get("state"), dict) else None) or datetime.now(timezone.utc).isoformat()
     if hasattr(redis_client, "set"):

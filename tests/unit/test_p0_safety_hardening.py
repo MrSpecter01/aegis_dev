@@ -465,7 +465,6 @@ def test_approve_rejects_expired_and_steer_cannot_override_denied(mocker):
 @pytest.mark.asyncio
 async def test_ledger_malformed_entry_logs_without_nameerror_and_async_append(caplog):
     fake_redis = CorrelatorFakeRedis()
-    fake_redis.rpush("incident:inc-led-1:ledger", "{not-json")
     entry = LedgerEntry(
         entry_id="led-1",
         incident_id="inc-led-1",
@@ -474,6 +473,10 @@ async def test_ledger_malformed_entry_logs_without_nameerror_and_async_append(ca
         source="unit",
     )
     await append_ledger_entry_async(fake_redis, "inc-led-1", entry)
+    fake_redis.rpush("incident:inc-led-1:ledger", "{not-json")
+
+    with pytest.raises(ValueError, match="Corrupted ledger tail"):
+        await append_ledger_entry_async(fake_redis, "inc-led-1", entry)
 
     with caplog.at_level(logging.WARNING):
         entries = get_ledger_entries(fake_redis, "inc-led-1")

@@ -8,6 +8,7 @@ from shared.sag.halt import assert_not_globally_halted
 from shared.sag.validator import (
     check_injection,
     get_redis_client,
+    release_execution_lease,
     validate_grace_period,
     validate_incident_scope,
     validate_k8s_name,
@@ -15,6 +16,7 @@ from shared.sag.validator import (
     validate_resource_limits,
     verify_action_approved,
     verify_and_claim_action_execution,
+    verify_execution_lease,
 )
 from services.mcp.tools.kubernetes import resolve_k8s_config
 from shared.config.loader import ConfigManager
@@ -64,14 +66,18 @@ async def restart_pod(
     endpoint = f"{base_url.rstrip('/')}/api/v1/namespaces/{namespace}/pods/{pod_name}"
 
     async def _execute(c: httpx.AsyncClient) -> Dict[str, Any]:
+        lease_nonce: Optional[str] = None
         try:
-            await verify_and_claim_action_execution(
+            lease_nonce = await verify_and_claim_action_execution(
                 r_client,
                 incident_id,
                 action_id,
                 tool_name="restart_pod",
                 target_resource=pod_name,
                 parameters={"namespace": namespace, "pod_name": pod_name},
+            )
+            await verify_execution_lease(
+                r_client, incident_id, action_id, tool_name="restart_pod", nonce=lease_nonce
             )
             resp = await c.delete(endpoint, headers=headers or {}, timeout=15.0)
             if resp.status_code == 404:
@@ -92,6 +98,9 @@ async def restart_pod(
                     ]
                     if matched:
                         real_pod = matched[0]
+                        await verify_execution_lease(
+                            r_client, incident_id, action_id, tool_name="restart_pod", nonce=lease_nonce
+                        )
                         fallback_resp = await c.delete(
                             f"{base_url.rstrip('/')}/api/v1/namespaces/{namespace}/pods/{real_pod}",
                             headers=headers or {},
@@ -132,6 +141,11 @@ async def restart_pod(
                 "isError": True,
                 "error": f"Kubernetes connection error: {str(e)}",
             }
+        finally:
+            if lease_nonce:
+                await release_execution_lease(
+                    r_client, incident_id, action_id, tool_name="restart_pod", nonce=lease_nonce
+                )
 
     if client:
         return await _execute(client)
@@ -195,14 +209,18 @@ async def scale_deployment(
     payload = {"spec": {"replicas": replicas}}
 
     async def _execute(c: httpx.AsyncClient) -> Dict[str, Any]:
+        lease_nonce: Optional[str] = None
         try:
-            await verify_and_claim_action_execution(
+            lease_nonce = await verify_and_claim_action_execution(
                 r_client,
                 incident_id,
                 action_id,
                 tool_name="scale_deployment",
                 target_resource=deployment,
                 parameters={"namespace": namespace, "deployment": deployment, "replicas": replicas},
+            )
+            await verify_execution_lease(
+                r_client, incident_id, action_id, tool_name="scale_deployment", nonce=lease_nonce
             )
             resp = await c.patch(endpoint, json=payload, headers=req_headers, timeout=15.0)
             if resp.status_code == 404:
@@ -234,6 +252,11 @@ async def scale_deployment(
                 "isError": True,
                 "error": f"Kubernetes connection error: {str(e)}",
             }
+        finally:
+            if lease_nonce:
+                await release_execution_lease(
+                    r_client, incident_id, action_id, tool_name="scale_deployment", nonce=lease_nonce
+                )
 
     if client:
         return await _execute(client)
@@ -290,14 +313,18 @@ async def rollback_release(
         )
 
         async def _execute_argocd(c: httpx.AsyncClient) -> Dict[str, Any]:
+            lease_nonce: Optional[str] = None
             try:
-                await verify_and_claim_action_execution(
+                lease_nonce = await verify_and_claim_action_execution(
                     r_client,
                     incident_id,
                     action_id,
                     tool_name="rollback_release",
                     target_resource=app,
                     parameters={"namespace": namespace, "app": app, "revision": revision},
+                )
+                await verify_execution_lease(
+                    r_client, incident_id, action_id, tool_name="rollback_release", nonce=lease_nonce
                 )
                 resp = await c.post(endpoint, json={"revision": str(revision)}, headers=req_headers, timeout=20.0)
                 resp.raise_for_status()
@@ -313,6 +340,11 @@ async def rollback_release(
                 return {"success": False, "isError": True, "error": str(e)}
             except Exception as e:
                 return {"success": False, "isError": True, "error": f"ArgoCD rollback error: {str(e)}"}
+            finally:
+                if lease_nonce:
+                    await release_execution_lease(
+                        r_client, incident_id, action_id, tool_name="rollback_release", nonce=lease_nonce
+                    )
 
         if client:
             return await _execute_argocd(client)
@@ -331,6 +363,7 @@ async def rollback_release(
     req_headers["Content-Type"] = "application/strategic-merge-patch+json"
 
     async def _execute_k8s(c: httpx.AsyncClient) -> Dict[str, Any]:
+        lease_nonce: Optional[str] = None
         try:
             # Query existing ReplicaSets for this app to locate target revision template
             rs_endpoint = f"{base_url.rstrip('/')}/apis/apps/v1/namespaces/{namespace}/replicasets?labelSelector=app={app}"
@@ -358,7 +391,7 @@ async def rollback_release(
                             if len(sorted_rs) > 1:
                                 target_template = sorted_rs[1].get("spec", {}).get("template", {})
                                 resolved_rev = _get_rev(sorted_rs[1])
-            except Exception as rs_exc:
+            except Exception:
                 pass
 
             if target_template and "spec" in target_template:
@@ -380,13 +413,16 @@ async def rollback_release(
                     }
                 }
 
-            await verify_and_claim_action_execution(
+            lease_nonce = await verify_and_claim_action_execution(
                 r_client,
                 incident_id,
                 action_id,
                 tool_name="rollback_release",
                 target_resource=app,
                 parameters={"namespace": namespace, "app": app, "revision": revision},
+            )
+            await verify_execution_lease(
+                r_client, incident_id, action_id, tool_name="rollback_release", nonce=lease_nonce
             )
             resp = await c.patch(endpoint, json=patch_payload, headers=req_headers, timeout=15.0)
             if resp.status_code == 404:
@@ -409,6 +445,11 @@ async def rollback_release(
             return {"success": False, "isError": True, "error": str(e)}
         except Exception as e:
             return {"success": False, "isError": True, "error": f"Kubernetes rollback error: {str(e)}"}
+        finally:
+            if lease_nonce:
+                await release_execution_lease(
+                    r_client, incident_id, action_id, tool_name="rollback_release", nonce=lease_nonce
+                )
 
     if client:
         return await _execute_k8s(client)
@@ -489,6 +530,7 @@ async def update_resource_limits(
     }
 
     async def _execute(c: httpx.AsyncClient) -> Dict[str, Any]:
+        lease_nonce: Optional[str] = None
         try:
             target_container = container_name
             if not target_container:
@@ -524,13 +566,16 @@ async def update_resource_limits(
                 }
             }
 
-            await verify_and_claim_action_execution(
+            lease_nonce = await verify_and_claim_action_execution(
                 r_client,
                 incident_id,
                 action_id,
                 tool_name="update_resource_limits",
                 target_resource=deployment,
                 parameters=params_for_binding,
+            )
+            await verify_execution_lease(
+                r_client, incident_id, action_id, tool_name="update_resource_limits", nonce=lease_nonce
             )
             resp = await c.patch(endpoint, json=patch_payload, headers=req_headers, timeout=15.0)
             if resp.status_code == 404:
@@ -553,6 +598,11 @@ async def update_resource_limits(
             return {"success": False, "isError": True, "error": str(e)}
         except Exception as e:
             return {"success": False, "isError": True, "error": f"Resource limit update error: {str(e)}"}
+        finally:
+            if lease_nonce:
+                await release_execution_lease(
+                    r_client, incident_id, action_id, tool_name="update_resource_limits", nonce=lease_nonce
+                )
 
     if client:
         return await _execute(client)
@@ -606,15 +656,19 @@ async def drain_node(
     cordon_payload = {"spec": {"unschedulable": True}}
 
     async def _execute(c: httpx.AsyncClient) -> Dict[str, Any]:
+        lease_nonce: Optional[str] = None
         try:
             # 1. Cordon the node
-            await verify_and_claim_action_execution(
+            lease_nonce = await verify_and_claim_action_execution(
                 r_client,
                 incident_id,
                 action_id,
                 tool_name="drain_node",
                 target_resource=node,
                 parameters={"node": node, "grace_period_seconds": grace_period_seconds},
+            )
+            await verify_execution_lease(
+                r_client, incident_id, action_id, tool_name="drain_node", nonce=lease_nonce
             )
             c_resp = await c.patch(cordon_endpoint, json=cordon_payload, headers=req_headers, timeout=15.0)
             if c_resp.status_code == 404:
@@ -631,6 +685,9 @@ async def drain_node(
                     p_name = p.get("metadata", {}).get("name")
                     p_ns = p.get("metadata", {}).get("namespace", "default")
                     if p_name:
+                        await verify_execution_lease(
+                            r_client, incident_id, action_id, tool_name="drain_node", nonce=lease_nonce
+                        )
                         evict_endpoint = f"{base_url.rstrip('/')}/api/v1/namespaces/{p_ns}/pods/{p_name}/eviction"
                         evict_payload = {
                             "apiVersion": "policy/v1",
@@ -650,8 +707,15 @@ async def drain_node(
                 "action_id": action_id,
                 "message": f"Node '{node}' cordoned successfully; {evicted_count} pods targeted for eviction.",
             }
+        except PermissionError as e:
+            return {"success": False, "isError": True, "error": str(e)}
         except Exception as e:
             return {"success": False, "isError": True, "error": f"Node drain error: {str(e)}"}
+        finally:
+            if lease_nonce:
+                await release_execution_lease(
+                    r_client, incident_id, action_id, tool_name="drain_node", nonce=lease_nonce
+                )
 
     if client:
         return await _execute(client)

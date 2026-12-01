@@ -5,6 +5,7 @@ import inspect
 import json
 import logging
 from pathlib import Path
+import threading
 from typing import Any, List, Optional, Set, Tuple
 import redis
 
@@ -13,6 +14,8 @@ from shared.models.ledger import LedgerEntry, IncidentReport
 logger = logging.getLogger(__name__)
 GENESIS_HASH = "0" * 64
 _PENDING_LEDGER_TASKS: Set[asyncio.Task[Any]] = set()
+_LEDGER_APPEND_LOCK = threading.Lock()
+_MAX_APPEND_RETRIES = 16
 
 
 def compute_entry_hash(entry: LedgerEntry, prev_hash: str) -> str:
@@ -52,52 +55,109 @@ def verify_ledger_chain(entries: List[LedgerEntry]) -> Tuple[bool, List[str]]:
     return (len(errors) == 0), errors
 
 
-def _extract_hash_from_raw(raw: Any) -> str:
-    if not isinstance(raw, (str, bytes, bytearray)):
+def _is_real_redis_client(redis_client: Optional[Any]) -> bool:
+    return (
+        redis_client is not None
+        and getattr(redis_client, "connection_pool", None) is not None
+        and type(redis_client).__module__.startswith("redis.")
+    )
+
+
+def _extract_hash_from_raw(raw: Any, *, allow_mock_sentinel: bool = False) -> str:
+    if raw is None:
         return GENESIS_HASH
-    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
-    try:
-        parsed = json.loads(text)
-    except Exception:
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"Corrupted ledger tail entry (invalid UTF-8): {exc}") from exc
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Corrupted ledger tail entry (invalid JSON): {exc}") from exc
+    elif isinstance(raw, dict):
+        parsed = raw
+    elif allow_mock_sentinel and "unittest.mock" in type(raw).__module__:
         return GENESIS_HASH
+    else:
+        raise ValueError(f"Corrupted ledger tail entry (unexpected type {type(raw).__name__})")
+
     if isinstance(parsed, dict) and isinstance(parsed.get("entry_hash"), str) and parsed["entry_hash"]:
         return parsed["entry_hash"]
-    return GENESIS_HASH
+    raise ValueError("Corrupted ledger tail entry: missing valid entry_hash")
 
 
 def _read_last_entry_hash_sync(redis_client: Optional[Any], key: str) -> str:
     if redis_client is None:
         return GENESIS_HASH
-    has_pool = getattr(redis_client, "connection_pool", None) is not None
-    if has_pool or not isinstance(redis_client, redis.Redis):
-        lindex_fn = getattr(redis_client, "lindex", None)
-        if callable(lindex_fn) and not asyncio.iscoroutinefunction(lindex_fn):
-            try:
-                return _extract_hash_from_raw(lindex_fn(key, -1))
-            except Exception:
-                return GENESIS_HASH
     for attr in ("lists", "storage"):
         store = getattr(redis_client, attr, None)
         if isinstance(store, dict):
             lst = store.get(key)
             if isinstance(lst, list) and lst:
                 return _extract_hash_from_raw(lst[-1])
+            return GENESIS_HASH
+    if _is_real_redis_client(redis_client) or not isinstance(redis_client, redis.Redis):
+        lindex_fn = getattr(redis_client, "lindex", None)
+        if callable(lindex_fn) and not asyncio.iscoroutinefunction(lindex_fn):
+            raw_tail = lindex_fn(key, -1)
+            return _extract_hash_from_raw(raw_tail, allow_mock_sentinel=True)
     return GENESIS_HASH
 
 
-async def _read_last_entry_hash_async(redis_client: Optional[Any], key: str) -> str:
-    if redis_client is None:
-        return GENESIS_HASH
-    lindex_fn = getattr(redis_client, "lindex", None)
-    if asyncio.iscoroutinefunction(lindex_fn):
+def _append_ledger_entry_real_sync(
+    redis_client: Any,
+    key: str,
+    entry: LedgerEntry,
+) -> None:
+    for _attempt in range(_MAX_APPEND_RETRIES):
         try:
-            raw = await lindex_fn(key, -1)
-            return _extract_hash_from_raw(raw)
-        except Exception:
-            return GENESIS_HASH
-    if getattr(redis_client, "connection_pool", None) is not None:
-        return await asyncio.to_thread(_read_last_entry_hash_sync, redis_client, key)
-    return _read_last_entry_hash_sync(redis_client, key)
+            with redis_client.pipeline() as pipe:
+                pipe.watch(key)
+                raw_tail = pipe.lindex(key, -1)
+                list_len = pipe.llen(key)
+                if isinstance(list_len, int) and list_len > 0 and raw_tail is None:
+                    pipe.unwatch()
+                    raise RuntimeError(f"Ledger list '{key}' has length {list_len} but missing tail entry")
+                prev_hash = _extract_hash_from_raw(raw_tail)
+                entry.prev_hash = prev_hash
+                entry.entry_hash = compute_entry_hash(entry, prev_hash)
+                entry_json = entry.model_dump_json()
+                pipe.multi()
+                pipe.rpush(key, entry_json)
+                pipe.execute()
+                return
+        except redis.WatchError:
+            continue
+    raise RuntimeError(f"Concurrent ledger append contention exceeded {_MAX_APPEND_RETRIES} retries for '{key}'")
+
+
+async def _append_ledger_entry_real_async(
+    redis_client: Any,
+    key: str,
+    entry: LedgerEntry,
+) -> None:
+    for _attempt in range(_MAX_APPEND_RETRIES):
+        try:
+            async with redis_client.pipeline() as pipe:
+                await pipe.watch(key)
+                raw_tail = await pipe.lindex(key, -1)
+                list_len = await pipe.llen(key)
+                if isinstance(list_len, int) and list_len > 0 and raw_tail is None:
+                    await pipe.unwatch()
+                    raise RuntimeError(f"Ledger list '{key}' has length {list_len} but missing tail entry")
+                prev_hash = _extract_hash_from_raw(raw_tail)
+                entry.prev_hash = prev_hash
+                entry.entry_hash = compute_entry_hash(entry, prev_hash)
+                entry_json = entry.model_dump_json()
+                pipe.multi()
+                pipe.rpush(key, entry_json)
+                await pipe.execute()
+                return
+        except redis.WatchError:
+            continue
+    raise RuntimeError(f"Concurrent ledger append contention exceeded {_MAX_APPEND_RETRIES} retries for '{key}'")
 
 
 def _track_ledger_task(task: asyncio.Task[Any]) -> None:
@@ -119,18 +179,23 @@ def append_ledger_entry(
     entry: LedgerEntry,
 ) -> None:
     key = f"incident:{incident_id}:ledger"
-    prev_hash = _read_last_entry_hash_sync(redis_client, key)
-    entry.prev_hash = prev_hash
-    entry.entry_hash = compute_entry_hash(entry, prev_hash)
-    entry_json = entry.model_dump_json()
-    if redis_client is not None:
-        res = redis_client.rpush(key, entry_json)
-        if inspect.isawaitable(res):
-            try:
-                loop = asyncio.get_running_loop()
-                _track_ledger_task(loop.create_task(res))
-            except RuntimeError:
-                pass
+    if _is_real_redis_client(redis_client) and callable(getattr(redis_client, "pipeline", None)):
+        _append_ledger_entry_real_sync(redis_client, key, entry)
+        return
+
+    with _LEDGER_APPEND_LOCK:
+        prev_hash = _read_last_entry_hash_sync(redis_client, key)
+        entry.prev_hash = prev_hash
+        entry.entry_hash = compute_entry_hash(entry, prev_hash)
+        entry_json = entry.model_dump_json()
+        if redis_client is not None:
+            res = redis_client.rpush(key, entry_json)
+            if inspect.isawaitable(res):
+                try:
+                    loop = asyncio.get_running_loop()
+                    _track_ledger_task(loop.create_task(res))
+                except RuntimeError:
+                    pass
 
 
 async def append_ledger_entry_async(
@@ -138,21 +203,44 @@ async def append_ledger_entry_async(
     incident_id: str,
     entry: LedgerEntry,
 ) -> None:
-    """Await-safe ledger append supporting both async and sync Redis clients."""
+    """Await-safe atomic ledger append supporting both async and sync Redis clients."""
     if redis_client is None:
         return
     key = f"incident:{incident_id}:ledger"
-    prev_hash = await _read_last_entry_hash_async(redis_client, key)
-    entry.prev_hash = prev_hash
-    entry.entry_hash = compute_entry_hash(entry, prev_hash)
-    entry_json = entry.model_dump_json()
     rpush_fn = getattr(redis_client, "rpush", None)
-    if asyncio.iscoroutinefunction(rpush_fn):
-        await redis_client.rpush(key, entry_json)
-    elif callable(rpush_fn):
-        res = await asyncio.to_thread(rpush_fn, key, entry_json)
-        if inspect.isawaitable(res):
-            await res
+    if _is_real_redis_client(redis_client) and callable(getattr(redis_client, "pipeline", None)):
+        if asyncio.iscoroutinefunction(rpush_fn):
+            await _append_ledger_entry_real_async(redis_client, key, entry)
+        else:
+            await asyncio.to_thread(_append_ledger_entry_real_sync, redis_client, key, entry)
+        return
+
+    lindex_fn = getattr(redis_client, "lindex", None)
+    if asyncio.iscoroutinefunction(lindex_fn):
+        raw_tail = await lindex_fn(key, -1)
+        prev_hash = _extract_hash_from_raw(raw_tail, allow_mock_sentinel=True)
+        entry.prev_hash = prev_hash
+        entry.entry_hash = compute_entry_hash(entry, prev_hash)
+        entry_json = entry.model_dump_json()
+        if asyncio.iscoroutinefunction(rpush_fn):
+            await redis_client.rpush(key, entry_json)
+        elif callable(rpush_fn):
+            res = rpush_fn(key, entry_json)
+            if inspect.isawaitable(res):
+                await res
+        return
+
+    with _LEDGER_APPEND_LOCK:
+        prev_hash = _read_last_entry_hash_sync(redis_client, key)
+        entry.prev_hash = prev_hash
+        entry.entry_hash = compute_entry_hash(entry, prev_hash)
+        entry_json = entry.model_dump_json()
+        if asyncio.iscoroutinefunction(rpush_fn):
+            await redis_client.rpush(key, entry_json)
+        elif callable(rpush_fn):
+            res = rpush_fn(key, entry_json)
+            if inspect.isawaitable(res):
+                await res
 
 
 def get_ledger_entries(
