@@ -11,7 +11,15 @@ import redis
 
 from shared.config.loader import ConfigManager
 from shared.models.actions import ActionProposal, ApprovalRequest
-from shared.sag.halt import GLOBAL_HALT_EPOCH_KEY, _parse_epoch_value, get_halt_epoch, get_halt_epoch_sync
+from shared.sag.halt import (
+    GLOBAL_HALT_EPOCH_KEY,
+    GLOBAL_HALT_KEY,
+    _parse_epoch_value,
+    check_global_halt,
+    get_halt_epoch,
+    get_halt_epoch_sync,
+    parse_global_halt_state,
+)
 from shared.sag.validator import is_record_expired
 
 logger = logging.getLogger("aegis.sag.approval")
@@ -102,8 +110,21 @@ async def emit_approval_request(
     now_iso = datetime.now(timezone.utc).isoformat()
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=timeout_seconds)
 
-    status = "approved" if auto_approve else "pending"
     halt_epoch = await get_halt_epoch(redis_client, strict=True) if redis_client is not None else 0
+    if auto_approve and redis_client is not None:
+        paused, halt_reason, unavail, halt_details = await check_global_halt(redis_client)
+        details_epoch = halt_details.get("halt_epoch") if isinstance(halt_details, dict) else None
+        epoch_mismatch = details_epoch is not None and _parse_epoch_value(details_epoch) != halt_epoch
+        if paused or unavail or epoch_mismatch:
+            logger.warning(
+                "Downgrading auto-approval for action %s on %s to pending due to global halt state (%s)",
+                act_id,
+                incident_id,
+                halt_reason or "epoch_mismatch",
+            )
+            auto_approve = False
+
+    status = "approved" if auto_approve else "pending"
     record: Dict[str, Any] = {
         "action_id": act_id,
         "incident_id": incident_id,
@@ -512,14 +533,40 @@ def atomic_decide_action(
         for _attempt in range(8):
             try:
                 with redis_client.pipeline() as pipe:
-                    pipe.watch(action_key, GLOBAL_HALT_EPOCH_KEY)
+                    pipe.watch(action_key, GLOBAL_HALT_KEY, GLOBAL_HALT_EPOCH_KEY)
                     raw = pipe.get(action_key)
+                    raw_halt = pipe.get(GLOBAL_HALT_KEY)
                     raw_ep = pipe.get(GLOBAL_HALT_EPOCH_KEY)
                     try:
                         current_epoch = _parse_epoch_value(raw_ep)
                     except ValueError as exc:
                         pipe.unwatch()
                         return "corrupt", None, f"Corrupt global halt epoch: {exc}"
+                    if decision == "approved":
+                        paused, halt_reason, unavail, halt_details = parse_global_halt_state(raw_halt)
+                        if paused or unavail:
+                            pipe.unwatch()
+                            return (
+                                "halted",
+                                None,
+                                f"Cannot approve action '{action_id}' while system is globally paused: {halt_reason}",
+                            )
+                        if isinstance(halt_details, dict) and halt_details.get("halt_epoch") is not None:
+                            try:
+                                if _parse_epoch_value(halt_details["halt_epoch"]) != current_epoch:
+                                    pipe.unwatch()
+                                    return (
+                                        "halted",
+                                        None,
+                                        f"Global halt state/epoch mismatch while approving action '{action_id}'",
+                                    )
+                            except ValueError:
+                                pipe.unwatch()
+                                return (
+                                    "halted",
+                                    None,
+                                    f"Corrupt global halt state epoch while approving action '{action_id}'",
+                                )
                     outcome, updated, detail = _apply_decision_transition(
                         raw,
                         action_id=action_id,
@@ -558,10 +605,33 @@ def atomic_decide_action(
 
     with _DECISION_LOCK:
         raw = redis_client.get(action_key)
+        raw_halt = redis_client.get(GLOBAL_HALT_KEY)
         try:
             current_epoch = get_halt_epoch_sync(redis_client, strict=True)
         except PermissionError as exc:
             return "corrupt", None, str(exc)
+        if decision == "approved":
+            paused, halt_reason, unavail, halt_details = parse_global_halt_state(raw_halt)
+            if paused or unavail:
+                return (
+                    "halted",
+                    None,
+                    f"Cannot approve action '{action_id}' while system is globally paused: {halt_reason}",
+                )
+            if isinstance(halt_details, dict) and halt_details.get("halt_epoch") is not None:
+                try:
+                    if _parse_epoch_value(halt_details["halt_epoch"]) != current_epoch:
+                        return (
+                            "halted",
+                            None,
+                            f"Global halt state/epoch mismatch while approving action '{action_id}'",
+                        )
+                except ValueError:
+                    return (
+                        "halted",
+                        None,
+                        f"Corrupt global halt state epoch while approving action '{action_id}'",
+                    )
         outcome, updated, detail = _apply_decision_transition(
             raw,
             action_id=action_id,

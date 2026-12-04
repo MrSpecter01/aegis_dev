@@ -4,12 +4,26 @@ import asyncio
 import inspect
 import json
 import logging
+import threading
 from typing import Any, Dict, Tuple
 
 logger = logging.getLogger("aegis.sag.halt")
 
 GLOBAL_HALT_KEY = "system:status:paused"
 GLOBAL_HALT_EPOCH_KEY = "system:status:halt_epoch"
+_HALT_TRANSITION_LOCK = threading.Lock()
+
+_SET_HALT_STATE_LUA = """
+local ok, payload = pcall(cjson.decode, ARGV[1])
+if (not ok) or (type(payload) ~= "table") then
+  return redis.error_reply("ERR invalid halt payload")
+end
+local new_epoch = redis.call("INCR", KEYS[2])
+payload["halt_epoch"] = new_epoch
+local encoded = cjson.encode(payload)
+redis.call("SET", KEYS[1], encoded)
+return {new_epoch, encoded}
+"""
 
 
 def _parse_epoch_value(raw: Any) -> int:
@@ -86,6 +100,91 @@ async def bump_halt_epoch(redis_client: Any) -> int:
     if isinstance(res, int) and not isinstance(res, bool):
         return res
     raise PermissionError(f"Unexpected non-integer INCR result for global halt epoch: {res!r}")
+
+
+async def set_global_halt_state(
+    redis_client: Any,
+    paused: bool,
+    payload: Dict[str, Any],
+) -> Tuple[int, Dict[str, Any]]:
+    """Atomically increment halt epoch and persist global pause/resume state."""
+    if redis_client is None:
+        raise PermissionError("Redis client unavailable to update global halt state")
+
+    body = dict(payload)
+    body["paused"] = bool(paused)
+    encoded_input = json.dumps(body)
+
+    is_real = (
+        getattr(redis_client, "connection_pool", None) is not None
+        and type(redis_client).__module__.startswith("redis.")
+        and callable(getattr(redis_client, "eval", None))
+    )
+    if is_real:
+        eval_fn = getattr(redis_client, "eval")
+        eval_args = (_SET_HALT_STATE_LUA, 2, GLOBAL_HALT_KEY, GLOBAL_HALT_EPOCH_KEY, encoded_input)
+        try:
+            if asyncio.iscoroutinefunction(eval_fn):
+                res = await eval_fn(*eval_args)
+            else:
+                res = await asyncio.to_thread(eval_fn, *eval_args)
+                if inspect.isawaitable(res):
+                    res = await res
+        except Exception as exc:
+            raise PermissionError(f"Failed to atomically update global halt state: {exc}") from exc
+
+        if not isinstance(res, (list, tuple)) or len(res) != 2:
+            raise PermissionError(f"Unexpected atomic halt state response: {res!r}")
+        raw_epoch, raw_payload = res[0], res[1]
+        if isinstance(raw_payload, (bytes, bytearray)):
+            raw_payload = raw_payload.decode("utf-8")
+        try:
+            new_epoch = _parse_epoch_value(raw_epoch)
+            persisted = json.loads(raw_payload) if isinstance(raw_payload, str) else dict(raw_payload)
+        except Exception as exc:
+            raise PermissionError(f"Invalid atomic halt state payload: {exc}") from exc
+        if not isinstance(persisted, dict):
+            raise PermissionError("Invalid atomic halt state payload: expected JSON object")
+        return new_epoch, persisted
+
+    incr_fn = getattr(redis_client, "incr", None)
+    set_fn = getattr(redis_client, "set", None)
+    if not callable(incr_fn) or not callable(set_fn):
+        raise PermissionError("Redis client does not support INCR/SET for global halt state")
+
+    if asyncio.iscoroutinefunction(incr_fn) or asyncio.iscoroutinefunction(set_fn):
+        try:
+            res = await incr_fn(GLOBAL_HALT_EPOCH_KEY) if asyncio.iscoroutinefunction(incr_fn) else await asyncio.to_thread(incr_fn, GLOBAL_HALT_EPOCH_KEY)
+            if inspect.isawaitable(res):
+                res = await res
+            if not (isinstance(res, int) and not isinstance(res, bool)):
+                raise PermissionError(f"Unexpected non-integer INCR result for global halt epoch: {res!r}")
+            body["halt_epoch"] = res
+            set_res = await set_fn(GLOBAL_HALT_KEY, json.dumps(body)) if asyncio.iscoroutinefunction(set_fn) else await asyncio.to_thread(set_fn, GLOBAL_HALT_KEY, json.dumps(body))
+            if inspect.isawaitable(set_res):
+                await set_res
+            return res, body
+        except PermissionError:
+            raise
+        except Exception as exc:
+            raise PermissionError(f"Failed to update global halt state: {exc}") from exc
+
+    def _apply_sync() -> Tuple[int, Dict[str, Any]]:
+        with _HALT_TRANSITION_LOCK:
+            res = incr_fn(GLOBAL_HALT_EPOCH_KEY)
+            if not (isinstance(res, int) and not isinstance(res, bool)):
+                raise PermissionError(f"Unexpected non-integer INCR result for global halt epoch: {res!r}")
+            updated = dict(body)
+            updated["halt_epoch"] = res
+            set_fn(GLOBAL_HALT_KEY, json.dumps(updated))
+            return res, updated
+
+    try:
+        return await asyncio.to_thread(_apply_sync)
+    except PermissionError:
+        raise
+    except Exception as exc:
+        raise PermissionError(f"Failed to update global halt state: {exc}") from exc
 
 
 def parse_global_halt_state(raw: Any) -> Tuple[bool, str, bool, Dict[str, Any]]:

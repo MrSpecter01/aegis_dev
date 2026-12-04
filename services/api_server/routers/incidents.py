@@ -750,6 +750,8 @@ async def approve_incident_action(incident_id: str, req: ApprovalDecisionRequest
         raise HTTPException(status_code=404, detail=detail)
     if outcome == "corrupt":
         raise HTTPException(status_code=500, detail=detail)
+    if outcome == "halted":
+        raise HTTPException(status_code=423, detail=detail)
     if outcome in ("conflict", "expired"):
         raise HTTPException(status_code=409, detail=detail)
 
@@ -881,6 +883,8 @@ async def steer_incident(incident_id: str, req: SteerRequest, request: Request):
             None,
             req.instruction,
         )
+        if outcome == "halted":
+            raise HTTPException(status_code=423, detail=detail)
         if outcome == "conflict":
             raise HTTPException(status_code=409, detail=detail)
         if outcome == "corrupt":

@@ -311,13 +311,21 @@ _TARGET_PARAM_KEYS: Dict[str, str] = {
 
 _CLAIM_EXECUTION_LUA = """
 local raw_halt = redis.call("GET", KEYS[1])
+local halt_payload_epoch = nil
 if raw_halt then
   local ok, parsed = pcall(cjson.decode, raw_halt)
   if (not ok) or (type(parsed) ~= "table") or (parsed["paused"] ~= false) then
     return "ERR:HALTED"
   end
+  halt_payload_epoch = parsed["halt_epoch"]
 end
 local cur_epoch = tonumber(redis.call("GET", KEYS[2]) or "0") or 0
+if halt_payload_epoch ~= nil and halt_payload_epoch ~= cjson.null then
+  local hp_num = tonumber(halt_payload_epoch)
+  if (hp_num == nil) or (hp_num ~= cur_epoch) then
+    return "ERR:HALTED"
+  end
+end
 local raw_act = redis.call("GET", KEYS[3])
 if raw_act then
   local ok_act, act = pcall(cjson.decode, raw_act)
@@ -375,11 +383,13 @@ return 0
 
 _ATOMIC_VERIFY_AND_CLAIM_LUA = """
 local raw_halt = redis.call("GET", KEYS[1])
+local halt_payload_epoch = nil
 if raw_halt then
   local ok, parsed = pcall(cjson.decode, raw_halt)
   if (not ok) or (type(parsed) ~= "table") or (parsed["paused"] ~= false) then
     return "ERR:HALTED"
   end
+  halt_payload_epoch = parsed["halt_epoch"]
 end
 local raw_act = redis.call("GET", KEYS[3])
 if not raw_act then
@@ -415,6 +425,12 @@ if raw_epoch and (tonumber(raw_epoch) == nil) then
   return "ERR:CORRUPT_EPOCH"
 end
 local cur_epoch = tonumber(raw_epoch or "0")
+if halt_payload_epoch ~= nil and halt_payload_epoch ~= cjson.null then
+  local hp_num = tonumber(halt_payload_epoch)
+  if (hp_num == nil) or (hp_num ~= cur_epoch) then
+    return "ERR:HALTED"
+  end
+end
 local exp_halt_ep = act["approved_halt_epoch"]
 if exp_halt_ep == nil or exp_halt_ep == cjson.null then
   exp_halt_ep = act["halt_epoch"]

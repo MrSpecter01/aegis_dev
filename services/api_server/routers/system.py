@@ -125,48 +125,42 @@ async def get_system_status(request: Request):
 
 @router.post("/system/pause")
 async def pause_system(req: SystemPauseRequest, request: Request):
-    from shared.sag.halt import bump_halt_epoch
+    from shared.sag.halt import set_global_halt_state
 
     redis_client = getattr(request.app.state, "redis", None)
     if redis_client is None:
         raise HTTPException(status_code=503, detail="Redis unavailable: cannot persist global pause state")
     actor, actor_meta = resolve_request_actor(request, req.actor, "dashboard")
-    try:
-        halt_epoch = await bump_halt_epoch(redis_client)
-    except PermissionError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
     payload = {
-        "paused": True,
-        "halt_epoch": halt_epoch,
         "actor": actor,
         "auth_key_id": actor_meta.get("key_id"),
         "reason": req.reason,
         "paused_at": datetime.now(timezone.utc).isoformat(),
     }
-    await asyncio.to_thread(redis_client.set, "system:status:paused", json.dumps(payload))
-    return {"status": "paused", **payload}
+    try:
+        _halt_epoch, persisted = await set_global_halt_state(redis_client, paused=True, payload=payload)
+    except PermissionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"status": "paused", **persisted}
 
 @router.post("/system/resume")
 async def resume_system(req: SystemResumeRequest, request: Request):
-    from shared.sag.halt import bump_halt_epoch
+    from shared.sag.halt import set_global_halt_state
 
     redis_client = getattr(request.app.state, "redis", None)
     if redis_client is None:
         raise HTTPException(status_code=503, detail="Redis unavailable: cannot clear global pause state")
     actor, actor_meta = resolve_request_actor(request, req.actor, "dashboard")
-    try:
-        halt_epoch = await bump_halt_epoch(redis_client)
-    except PermissionError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
     payload = {
-        "paused": False,
-        "halt_epoch": halt_epoch,
         "actor": actor,
         "auth_key_id": actor_meta.get("key_id"),
         "resumed_at": datetime.now(timezone.utc).isoformat(),
     }
-    await asyncio.to_thread(redis_client.set, "system:status:paused", json.dumps(payload))
-    return {"status": "operational", **payload}
+    try:
+        _halt_epoch, persisted = await set_global_halt_state(redis_client, paused=False, payload=payload)
+    except PermissionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"status": "operational", **persisted}
 
 @router.post("/system/demo-incident")
 async def seed_demo_incident(request: Request):

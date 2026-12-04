@@ -1,3 +1,4 @@
+import asyncio
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
@@ -6,6 +7,8 @@ import logging
 import threading
 from typing import Dict, List, Optional, Any, Set, Tuple
 import uuid
+
+import redis
 
 from shared.config.schemas import IngestionConfig
 from shared.models.alerts import Alert, AlertGroup
@@ -24,6 +27,19 @@ _IDEM_LOCK = threading.Lock()
 _RELEASE_IDEM_CLAIM_LUA = """
 if redis.call("GET", KEYS[1]) == ARGV[1] then
   return redis.call("DEL", KEYS[1])
+end
+return 0
+"""
+_FINALIZE_IDEM_CLAIM_LUA = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  redis.call("SET", KEYS[1], ARGV[2], "EX", tonumber(ARGV[3]))
+  return 1
+end
+return 0
+"""
+_RENEW_IDEM_CLAIM_LUA = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("EXPIRE", KEYS[1], tonumber(ARGV[2]))
 end
 return 0
 """
@@ -100,6 +116,41 @@ class AlertCorrelator:
         """Persist AlertGroup for an incident to Redis."""
         self.redis.set(f"incident:{incident_id}:alert_group", group.model_dump_json())
 
+    def _is_real_redis(self) -> bool:
+        return (
+            getattr(self.redis, "connection_pool", None) is not None
+            and type(self.redis).__module__.startswith("redis.")
+        )
+
+    def _read_idempotency_value(self, idem_key: str) -> Optional[str]:
+        raw = self.redis.get(idem_key)
+        if raw is None:
+            return None
+        if isinstance(raw, (bytes, bytearray)):
+            return raw.decode("utf-8")
+        return str(raw)
+
+    def _existing_incident_from_idem(self, idem_key: Optional[str]) -> Optional[str]:
+        if not idem_key:
+            return None
+        val = self._read_idempotency_value(idem_key)
+        if not val or val.startswith("in_progress:"):
+            return None
+        return val
+
+    def _owns_idempotency_claim(self, idem_key: Optional[str], claim_token: Optional[str]) -> bool:
+        if not idem_key or not claim_token:
+            return True
+        return self._read_idempotency_value(idem_key) == claim_token
+
+    def _set_key_with_ttl(self, key: str, value: str, ttl_seconds: int) -> None:
+        try:
+            self.redis.set(key, value, ex=ttl_seconds)
+        except TypeError:
+            self.redis.set(key, value)
+            if hasattr(self.redis, "expire"):
+                self.redis.expire(key, ttl_seconds)
+
     def _persist_correlation_keys(
         self,
         incident_id: str,
@@ -107,13 +158,44 @@ class AlertCorrelator:
         fingerprint: str,
         ns_key: str,
         idem_key: Optional[str] = None,
-    ) -> None:
+        claim_token: Optional[str] = None,
+    ) -> bool:
         """Atomically persist related correlation keys when backed by real Redis."""
         group_key = f"incident:{incident_id}:alert_group"
         group_json = group.model_dump_json()
         fp_key = f"incident:fingerprints:{fingerprint}"
 
-        if getattr(self.redis, "connection_pool", None) is not None:
+        if self._is_real_redis():
+            if idem_key and claim_token:
+                with self.redis.pipeline() as pipe:
+                    try:
+                        pipe.watch(idem_key)
+                        cur_raw = pipe.get(idem_key)
+                        if isinstance(cur_raw, (bytes, bytearray)):
+                            cur_raw = cur_raw.decode("utf-8")
+                        if cur_raw != claim_token:
+                            pipe.unwatch()
+                            logger.warning(
+                                "Lost idempotency claim ownership for %s before persisting correlation keys",
+                                idem_key,
+                            )
+                            return False
+                        pipe.multi()
+                        pipe.set(group_key, group_json)
+                        pipe.set(fp_key, incident_id)
+                        pipe.expire(fp_key, self.config.fingerprint_ttl_seconds)
+                        pipe.sadd(ns_key, incident_id)
+                        pipe.expire(ns_key, self.config.correlation_window_seconds * 2)
+                        pipe.set(idem_key, incident_id, ex=self.config.fingerprint_ttl_seconds)
+                        pipe.execute()
+                        return True
+                    except redis.WatchError:
+                        logger.warning(
+                            "Idempotency claim %s changed concurrently before persisting correlation keys",
+                            idem_key,
+                        )
+                        return False
+
             with self.redis.pipeline(transaction=True) as pipe:
                 pipe.set(group_key, group_json)
                 pipe.set(fp_key, incident_id)
@@ -124,17 +206,28 @@ class AlertCorrelator:
                     pipe.set(idem_key, incident_id)
                     pipe.expire(idem_key, self.config.fingerprint_ttl_seconds)
                 pipe.execute()
-            return
+            return True
 
-        self.redis.set(group_key, group_json)
-        self.redis.set(fp_key, incident_id)
-        self.redis.expire(fp_key, self.config.fingerprint_ttl_seconds)
-        self.redis.sadd(ns_key, incident_id)
-        self.redis.expire(ns_key, self.config.correlation_window_seconds * 2)
-        if idem_key:
-            self.redis.set(idem_key, incident_id)
+        with _IDEM_LOCK:
+            if idem_key and claim_token:
+                cur = self._read_idempotency_value(idem_key)
+                if cur != claim_token:
+                    logger.warning(
+                        "Lost idempotency claim ownership for %s before persisting correlation keys",
+                        idem_key,
+                    )
+                    return False
+
+            self.redis.set(group_key, group_json)
+            self.redis.set(fp_key, incident_id)
             if hasattr(self.redis, "expire"):
-                self.redis.expire(idem_key, self.config.fingerprint_ttl_seconds)
+                self.redis.expire(fp_key, self.config.fingerprint_ttl_seconds)
+            self.redis.sadd(ns_key, incident_id)
+            if hasattr(self.redis, "expire"):
+                self.redis.expire(ns_key, self.config.correlation_window_seconds * 2)
+            if idem_key:
+                self._set_key_with_ttl(idem_key, incident_id, self.config.fingerprint_ttl_seconds)
+            return True
 
     def _collect_open_namespace_incidents(self, namespace: str, ns_key: str) -> Set[str]:
         """Load active candidate IDs and recover any open incidents in Redis missing from active:namespace."""
@@ -297,26 +390,60 @@ class AlertCorrelator:
             return False, None
         return False, str(existing)
 
-    def _finalize_idempotency(self, idem_key: Optional[str], incident_id: str) -> None:
+    def _renew_idempotency_claim(
+        self,
+        idem_key: Optional[str],
+        claim_token: Optional[str],
+        claim_ttl: int = 120,
+    ) -> bool:
+        """Renew TTL for an in-progress idempotency claim only if owned by claim_token."""
+        if not idem_key or not claim_token:
+            return False
+        if self._is_real_redis() and callable(getattr(self.redis, "eval", None)):
+            res = self.redis.eval(_RENEW_IDEM_CLAIM_LUA, 1, idem_key, claim_token, claim_ttl)
+            return bool(res)
+        with _IDEM_LOCK:
+            if self._read_idempotency_value(idem_key) != claim_token:
+                return False
+            if hasattr(self.redis, "expire"):
+                self.redis.expire(idem_key, claim_ttl)
+            return True
+
+    def _finalize_idempotency(
+        self,
+        idem_key: Optional[str],
+        incident_id: str,
+        claim_token: Optional[str] = None,
+    ) -> bool:
+        """Finalize an idempotency key with incident_id only if still owned by claim_token."""
         if not idem_key:
-            return
-        self.redis.set(idem_key, incident_id, ex=self.config.fingerprint_ttl_seconds)
+            return True
+        ttl = self.config.fingerprint_ttl_seconds
+        if not claim_token:
+            self._set_key_with_ttl(idem_key, incident_id, ttl)
+            return True
+        if self._is_real_redis() and callable(getattr(self.redis, "eval", None)):
+            res = self.redis.eval(_FINALIZE_IDEM_CLAIM_LUA, 1, idem_key, claim_token, incident_id, ttl)
+            if not res:
+                logger.warning("Lost idempotency claim ownership for %s before finalizing %s", idem_key, incident_id)
+                return False
+            return True
+        with _IDEM_LOCK:
+            if self._read_idempotency_value(idem_key) != claim_token:
+                logger.warning("Lost idempotency claim ownership for %s before finalizing %s", idem_key, incident_id)
+                return False
+            self._set_key_with_ttl(idem_key, incident_id, ttl)
+            return True
 
     def _release_idempotency_claim(self, idem_key: Optional[str], claim_token: Optional[str]) -> None:
         """Release an in-progress idempotency claim only if owned by claim_token."""
         if not idem_key or not claim_token:
             return
-        is_real = (
-            getattr(self.redis, "connection_pool", None) is not None
-            and type(self.redis).__module__.startswith("redis.")
-        )
-        if is_real and callable(getattr(self.redis, "eval", None)):
+        if self._is_real_redis() and callable(getattr(self.redis, "eval", None)):
             self.redis.eval(_RELEASE_IDEM_CLAIM_LUA, 1, idem_key, claim_token)
             return
         with _IDEM_LOCK:
-            cur = self.redis.get(idem_key)
-            if isinstance(cur, (bytes, bytearray)):
-                cur = cur.decode("utf-8")
+            cur = self._read_idempotency_value(idem_key)
             if cur == claim_token and hasattr(self.redis, "delete"):
                 self.redis.delete(idem_key)
 
@@ -325,6 +452,7 @@ class AlertCorrelator:
         raw_payload: Dict[str, Any],
         ingest_meta: Optional[Dict[str, Any]] = None,
         event_id: Optional[str] = None,
+        claim_ttl: int = 120,
     ) -> Optional[str]:
         """
         Process a raw Alertmanager webhook payload.
@@ -334,9 +462,26 @@ class AlertCorrelator:
         claim_token: Optional[str] = None
         if idem_key:
             claim_token = f"in_progress:{uuid.uuid4().hex}"
-            claimed, existing_inc = self._claim_idempotency(idem_key, claim_token)
+            claimed, existing_inc = self._claim_idempotency(idem_key, claim_token, claim_ttl=claim_ttl)
             if not claimed:
                 return existing_inc
+
+        renewal_task: Optional[asyncio.Task[None]] = None
+        if idem_key and claim_token:
+            async def _renew_loop() -> None:
+                interval = max(0.05, float(claim_ttl) / 3.0)
+                while True:
+                    await asyncio.sleep(interval)
+                    renewed = await asyncio.to_thread(
+                        self._renew_idempotency_claim,
+                        idem_key,
+                        claim_token,
+                        claim_ttl,
+                    )
+                    if not renewed:
+                        return
+
+            renewal_task = asyncio.create_task(_renew_loop())
 
         try:
             return await self._process_claimed(
@@ -346,8 +491,21 @@ class AlertCorrelator:
                 claim_token=claim_token,
             )
         except Exception:
+            if renewal_task is not None:
+                renewal_task.cancel()
+                try:
+                    await renewal_task
+                except asyncio.CancelledError:
+                    pass
             self._release_idempotency_claim(idem_key, claim_token)
             raise
+        finally:
+            if renewal_task is not None and not renewal_task.done():
+                renewal_task.cancel()
+                try:
+                    await renewal_task
+                except asyncio.CancelledError:
+                    pass
 
     async def _process_claimed(
         self,
@@ -375,6 +533,8 @@ class AlertCorrelator:
                         existing_inc_id = existing_inc_id.decode("utf-8")
                     inc = get_incident(self.redis, existing_inc_id)
                     if inc and inc.get("state") != "CLOSED":
+                        if not self._owns_idempotency_claim(idem_key, claim_token):
+                            return self._existing_incident_from_idem(idem_key)
                         logger.info(
                             "Received resolved alert %s for open incident %s",
                             fp,
@@ -413,10 +573,8 @@ class AlertCorrelator:
                                 self.redis.rpush(f"incident:{existing_inc_id}:resolved_signals", sig_payload)
                         except Exception as exc:
                             logger.warning("Failed recording resolved signal for %s: %s", existing_inc_id, exc)
-                        if idem_key:
-                            self.redis.set(idem_key, existing_inc_id)
-                            if hasattr(self.redis, "expire"):
-                                self.redis.expire(idem_key, self.config.fingerprint_ttl_seconds)
+                        if idem_key and not self._finalize_idempotency(idem_key, existing_inc_id, claim_token=claim_token):
+                            return self._existing_incident_from_idem(idem_key)
                         return existing_inc_id
             logger.info("Ignoring resolved-only alert payload with no open incident")
             self._release_idempotency_claim(idem_key, claim_token)
@@ -476,6 +634,8 @@ class AlertCorrelator:
             inc = get_incident(self.redis, existing_inc_id)
             inc_state = str(inc.get("state") or "") if inc else ""
             if grp and inc and inc_state not in ("CLOSED", "ESCALATED", "REPORTING"):
+                if not self._owns_idempotency_claim(idem_key, claim_token):
+                    return self._existing_incident_from_idem(idem_key)
                 known = {a.fingerprint or self._compute_fingerprint(a) for a in [grp.primary_alert, *grp.related_alerts]}
                 for a in [first_alert, *additional_alerts]:
                     if (a.fingerprint or self._compute_fingerprint(a)) not in known:
@@ -484,10 +644,8 @@ class AlertCorrelator:
                     grp.fingerprints.append(fingerprint)
                 self.save_alert_group(existing_inc_id, grp)
                 self.redis.expire(f"incident:fingerprints:{fingerprint}", self.config.fingerprint_ttl_seconds)
-                if idem_key:
-                    self.redis.set(idem_key, existing_inc_id)
-                    if hasattr(self.redis, "expire"):
-                        self.redis.expire(idem_key, self.config.fingerprint_ttl_seconds)
+                if idem_key and not self._finalize_idempotency(idem_key, existing_inc_id, claim_token=claim_token):
+                    return self._existing_incident_from_idem(idem_key)
                 logger.info(f"Deduplicated alert {fingerprint} into existing incident {existing_inc_id}")
                 return existing_inc_id
 
@@ -592,13 +750,15 @@ class AlertCorrelator:
                 if sev_order.get(severity.value, 3) < sev_order.get(matched_group.severity.value, 3):
                     matched_group.severity = severity
 
-                self._persist_correlation_keys(
+                if not self._persist_correlation_keys(
                     matched_incident_id,
                     matched_group,
                     fingerprint,
                     ns_key,
                     idem_key=idem_key,
-                )
+                    claim_token=claim_token,
+                ):
+                    return self._existing_incident_from_idem(idem_key)
 
                 if mutation_delta_msg:
                     self.redis.set(f"incident:{matched_incident_id}:mutation_delta", mutation_delta_msg)
@@ -638,6 +798,10 @@ class AlertCorrelator:
             if fp not in all_fps:
                 all_fps.append(fp)
 
+        if not self._owns_idempotency_claim(idem_key, claim_token):
+            logger.warning("Lost idempotency claim ownership for %s before creating incident", idem_key)
+            return self._existing_incident_from_idem(idem_key)
+
         incident_id = generate_incident_id(self.redis)
         is_chronic, rec_count, recent_recs = self._record_and_check_recurrence(
             first_alert,
@@ -664,13 +828,15 @@ class AlertCorrelator:
         )
 
         create_incident(self.redis, incident_id, alert_group)
-        self._persist_correlation_keys(
+        if not self._persist_correlation_keys(
             incident_id,
             alert_group,
             fingerprint,
             ns_key,
             idem_key=idem_key,
-        )
+            claim_token=claim_token,
+        ):
+            return self._existing_incident_from_idem(idem_key)
 
         # Drive state machine transitions: NEW -> GROUPING -> TRIAGE
         machine = load_machine(incident_id, self.redis)
