@@ -127,6 +127,31 @@ _KNOWN_DEV_SECRETS = {
     "aegis-secret-key-dev",
     "aegis-alertmanager-key-dev",
 }
+_DEFAULT_DEV_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+
+def _resolve_cors_settings(config: Any) -> tuple[list[str], bool]:
+    """Resolve CORS origins and credential policy safely from config."""
+    sys_obj = getattr(getattr(config, "system", None), "system", None)
+    raw_origins = getattr(sys_obj, "cors_allowed_origins", None) if sys_obj is not None else None
+    raw_creds = getattr(sys_obj, "cors_allow_credentials", None) if sys_obj is not None else None
+
+    if isinstance(raw_origins, (list, tuple)) and all(isinstance(item, str) for item in raw_origins):
+        origins = [item.strip() for item in raw_origins if item.strip()]
+    else:
+        origins = list(_DEFAULT_DEV_CORS_ORIGINS)
+
+    allow_credentials = raw_creds if isinstance(raw_creds, bool) else True
+    if allow_credentials and "*" in origins:
+        raise RuntimeError(
+            "Invalid CORS configuration: wildcard '*' cannot be combined with allow_credentials=True"
+        )
+    return origins, allow_credentials
 
 
 def validate_production_secrets(config: Any) -> None:
@@ -148,6 +173,12 @@ def validate_production_secrets(config: Any) -> None:
     if not api_key or api_key in _KNOWN_DEV_SECRETS or am_key in _KNOWN_DEV_SECRETS:
         raise RuntimeError(
             "Production startup blocked: missing or default development API secret detected."
+        )
+
+    origins, _allow_credentials = _resolve_cors_settings(config)
+    if not origins or "*" in origins:
+        raise RuntimeError(
+            "Production startup blocked: explicit non-wildcard cors_allowed_origins required."
         )
 
 
@@ -179,11 +210,12 @@ def create_app(
         registry=registry,
         internal_mode=internal_mode,
     )
+    cors_origins, cors_allow_credentials = _resolve_cors_settings(config)
     app.add_middleware(PayloadSizeLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=cors_origins,
+        allow_credentials=cors_allow_credentials,
         allow_methods=["*"],
         allow_headers=["*"],
     )

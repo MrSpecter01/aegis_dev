@@ -195,12 +195,41 @@ def archive_incident_to_disk(
     if archive_cfg.enabled and entries:
         from shared.ledger.archive import build_archiver
 
+        archive_status_key = f"incident:{incident_id}:archive_status"
         try:
             build_archiver(archive_cfg).export(incident_id=incident_id, entries=entries)
+            if hasattr(redis_client, "set"):
+                redis_client.set(
+                    archive_status_key,
+                    json.dumps({
+                        "status": "archived",
+                        "retryable": False,
+                        "archived_at": datetime.now(timezone.utc).isoformat(),
+                    }),
+                )
         except FileExistsError:
             logger.debug("Verified ledger archive already exists for %s; skipping overwrite.", incident_id)
+            if hasattr(redis_client, "set"):
+                redis_client.set(
+                    archive_status_key,
+                    json.dumps({
+                        "status": "archived",
+                        "retryable": False,
+                        "archived_at": datetime.now(timezone.utc).isoformat(),
+                    }),
+                )
         except Exception as exc:
             logger.error("Required ledger archive export failed for %s: %s", incident_id, exc)
+            if hasattr(redis_client, "set"):
+                redis_client.set(
+                    archive_status_key,
+                    json.dumps({
+                        "status": "failed",
+                        "retryable": True,
+                        "error": str(exc),
+                        "failed_at": datetime.now(timezone.utc).isoformat(),
+                    }),
+                )
             raise
 
     marker = dumped_marker or (snapshot.get("state", {}).get("updated_at") if isinstance(snapshot.get("state"), dict) else None) or datetime.now(timezone.utc).isoformat()
@@ -252,12 +281,16 @@ def sweep_idle_incidents_once(
 
         dumped_marker = _decode_redis_str(redis_client.get(f"incident:{inc_id}:dumped_at"))
         if ts_str and dumped_marker != ts_str:
-            out_dir = archive_incident_to_disk(
-                redis_client,
-                inc_id,
-                storage_path=cfg.storage_path,
-                dumped_marker=ts_str,
-            )
+            try:
+                out_dir = archive_incident_to_disk(
+                    redis_client,
+                    inc_id,
+                    storage_path=cfg.storage_path,
+                    dumped_marker=ts_str,
+                )
+            except Exception as exc:
+                logger.error("Idle archive failed for %s (will retry on next sweep): %s", inc_id, exc)
+                continue
             if out_dir is not None:
                 archived.append(inc_id)
 

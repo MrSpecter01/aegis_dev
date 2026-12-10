@@ -32,6 +32,25 @@ class SystemConfigDetails(BaseModel):
     api_url: str = "http://localhost:8080"
     internal_api_port: int = 8081
     internal_api_url: str = "http://localhost:8081"
+    cors_allowed_origins: List[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ]
+    )
+    cors_allow_credentials: bool = True
+
+    @model_validator(mode="after")
+    def _validate_cors_settings(self) -> "SystemConfigDetails":
+        cleaned = [o.strip() for o in self.cors_allowed_origins if isinstance(o, str) and o.strip()]
+        self.cors_allowed_origins = cleaned
+        if self.cors_allow_credentials and "*" in cleaned:
+            raise ValueError(
+                "Invalid CORS configuration: wildcard '*' cannot be combined with cors_allow_credentials=True"
+            )
+        return self
 
 
 

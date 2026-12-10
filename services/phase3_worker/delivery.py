@@ -167,6 +167,7 @@ async def deliver_report(
                 "report_file": str(report_file),
                 "worm_archive": None,
                 "archive_error": str(exc),
+                "archive_retryable": True,
                 "telegram_delivered": False,
                 "transition_successful": False,
             }

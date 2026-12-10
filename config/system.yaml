@@ -3,6 +3,12 @@ system:
   log_level: INFO
   api_port: 8080
   api_url: http://localhost:8080
+  cors_allowed_origins:
+    - http://localhost:3000
+    - http://127.0.0.1:3000
+    - http://localhost:5173
+    - http://127.0.0.1:5173
+  cors_allow_credentials: true
 redis:
   url: redis://redis:6379
   db: 0

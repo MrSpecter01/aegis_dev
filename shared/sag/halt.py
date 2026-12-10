@@ -5,7 +5,7 @@ import inspect
 import json
 import logging
 import threading
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
 logger = logging.getLogger("aegis.sag.halt")
 
@@ -326,3 +326,88 @@ async def assert_not_globally_halted(redis_client: Any, tool_name: str = "") -> 
         if tool_name:
             raise PermissionError(f"System is in global standby. Write tool '{tool_name}' blocked: {reason}")
         raise PermissionError(f"System is in global standby: {reason}")
+
+
+async def list_active_execution_leases(redis_client: Any) -> List[Dict[str, Any]]:
+    """Return active write-tool execution leases without exposing raw lease nonces."""
+    if redis_client is None:
+        return []
+
+    pattern = "incident:*:action:*:lease:*"
+    try:
+        keys_raw: List[Any] = []
+        is_real = (
+            getattr(redis_client, "connection_pool", None) is not None
+            and type(redis_client).__module__.startswith("redis.")
+        )
+        scan_fn = getattr(redis_client, "scan_iter", None)
+        keys_fn = getattr(redis_client, "keys", None)
+        if not is_real and callable(keys_fn):
+            if asyncio.iscoroutinefunction(keys_fn):
+                keys_raw = list(await keys_fn(pattern))
+            else:
+                res = await asyncio.to_thread(keys_fn, pattern)
+                if inspect.isawaitable(res):
+                    res = await res
+                keys_raw = list(res or [])
+        elif callable(scan_fn):
+            if inspect.isasyncgenfunction(scan_fn):
+                async for item in scan_fn(pattern):
+                    keys_raw.append(item)
+            else:
+                def _collect_scan() -> List[Any]:
+                    return list(scan_fn(pattern))
+
+                keys_raw = await asyncio.to_thread(_collect_scan)
+        elif callable(keys_fn):
+            if asyncio.iscoroutinefunction(keys_fn):
+                keys_raw = list(await keys_fn(pattern))
+            else:
+                res = await asyncio.to_thread(keys_fn, pattern)
+                if inspect.isawaitable(res):
+                    res = await res
+                keys_raw = list(res or [])
+
+        get_fn = getattr(redis_client, "get", None)
+        leases: List[Dict[str, Any]] = []
+        for raw_key in sorted(
+            {k.decode("utf-8") if isinstance(k, (bytes, bytearray)) else str(k) for k in keys_raw}
+        ):
+            parts = raw_key.split(":")
+            if len(parts) < 6 or parts[0] != "incident" or parts[2] != "action" or parts[4] != "lease":
+                continue
+            incident_id = parts[1]
+            action_id = parts[3]
+            tool_from_key = ":".join(parts[5:])
+
+            meta: Dict[str, Any] = {}
+            if callable(get_fn):
+                if asyncio.iscoroutinefunction(get_fn):
+                    raw_val = await get_fn(raw_key)
+                else:
+                    raw_val = await asyncio.to_thread(get_fn, raw_key)
+                    if inspect.isawaitable(raw_val):
+                        raw_val = await raw_val
+                if isinstance(raw_val, (bytes, bytearray)):
+                    raw_val = raw_val.decode("utf-8", errors="replace")
+                if isinstance(raw_val, str) and raw_val.strip():
+                    try:
+                        parsed = json.loads(raw_val)
+                        if isinstance(parsed, dict):
+                            meta = parsed
+                    except json.JSONDecodeError:
+                        pass
+                elif isinstance(raw_val, dict):
+                    meta = raw_val
+
+            leases.append({
+                "incident_id": incident_id,
+                "action_id": action_id,
+                "tool": str(meta.get("tool") or tool_from_key),
+                "claimed_at": meta.get("claimed_at"),
+                "lease_seconds": meta.get("lease_seconds"),
+            })
+        return leases
+    except Exception as exc:
+        logger.warning("Failed scanning active execution leases during pause: %s", exc)
+        return []

@@ -41,7 +41,11 @@ def build_archive_manifest(
     retention_days: int = 90,
 ) -> Dict[str, Any]:
     """Construct a tamper-evident archive manifest for an incident ledger bundle."""
-    chain_valid, _errors = verify_ledger_chain(entries)
+    chain_valid, errors = verify_ledger_chain(entries)
+    if not chain_valid:
+        raise ValueError(
+            f"Refusing to archive incident '{incident_id}': broken ledger hash chain ({'; '.join(errors)})"
+        )
     now = datetime.now(timezone.utc)
     retain_until = now + timedelta(days=max(1, int(retention_days)))
     tip_hash = (entries[-1].entry_hash or "") if entries else GENESIS_HASH
@@ -136,6 +140,12 @@ class LocalWormArchiver:
         require_key = env_mode == "production" or bool(getattr(self.config, "require_signing_key", False))
         if require_key and not (self.config.signing_key or "").strip():
             raise ValueError("Ledger archive signing_key is required in production or enforced mode")
+
+        chain_valid, chain_errors = verify_ledger_chain(entries)
+        if not chain_valid:
+            raise ValueError(
+                f"Refusing to export archive for incident '{incident_id}': broken ledger hash chain ({'; '.join(chain_errors)})"
+            )
 
         inc_dir = self._incident_dir(incident_id)
         if inc_dir.exists():

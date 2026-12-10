@@ -105,6 +105,19 @@ def load_system_config(config_path: Optional[Union[str, Path]] = None) -> System
             logger.warning("Invalid AEGIS_INTERNAL_API_PORT: %s", exc)
     if os.getenv("AEGIS_INTERNAL_API_URL"):
         config.system.internal_api_url = os.environ["AEGIS_INTERNAL_API_URL"]
+    if os.getenv("AEGIS_CORS_ALLOWED_ORIGINS") is not None:
+        raw_origins = os.environ["AEGIS_CORS_ALLOWED_ORIGINS"]
+        config.system.cors_allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    if os.getenv("AEGIS_CORS_ALLOW_CREDENTIALS") is not None:
+        config.system.cors_allow_credentials = os.environ["AEGIS_CORS_ALLOW_CREDENTIALS"].strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+    if config.system.cors_allow_credentials and "*" in config.system.cors_allowed_origins:
+        raise ValueError(
+            "Invalid CORS configuration: wildcard '*' cannot be combined with cors_allow_credentials=True"
+        )
     if os.getenv("AEGIS_MCP_HOST"):
         config.mcp_server.host = os.environ["AEGIS_MCP_HOST"]
     if os.getenv("AEGIS_MCP_PORT"):
