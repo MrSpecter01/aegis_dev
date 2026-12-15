@@ -417,7 +417,7 @@ async def test_p1_7_verify_and_release_execution_lease_lua_and_fake():
     fake_redis = CorrelatorFakeRedis()
     fake_redis.set(
         "incident:inc-lease:action:act-lease:lease:restart_pod",
-        json.dumps({"nonce": "nonce-123"}),
+        json.dumps({"nonce": "nonce-123", "halt_epoch": 0}),
     )
     await verify_execution_lease(fake_redis, "inc-lease", "act-lease", "restart_pod", "nonce-123")
 

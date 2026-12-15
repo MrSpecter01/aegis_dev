@@ -319,7 +319,11 @@ if raw_halt then
   end
   halt_payload_epoch = parsed["halt_epoch"]
 end
-local cur_epoch = tonumber(redis.call("GET", KEYS[2]) or "0") or 0
+local raw_epoch = redis.call("GET", KEYS[2])
+if raw_epoch and (tonumber(raw_epoch) == nil) then
+  return "ERR:CORRUPT_EPOCH"
+end
+local cur_epoch = tonumber(raw_epoch or "0")
 if halt_payload_epoch ~= nil and halt_payload_epoch ~= cjson.null then
   local hp_num = tonumber(halt_payload_epoch)
   if (hp_num == nil) or (hp_num ~= cur_epoch) then
@@ -339,30 +343,57 @@ if raw_act then
     end
   end
 end
-local claimed = redis.call("SET", KEYS[4], ARGV[1], "EX", tonumber(ARGV[2]), "NX")
+local ok_p, lease_obj = pcall(cjson.decode, ARGV[1])
+if (not ok_p) or (type(lease_obj) ~= "table") then
+  return "ERR:CORRUPT_PAYLOAD"
+end
+lease_obj["halt_epoch"] = cur_epoch
+local lease_payload = cjson.encode(lease_obj)
+local claimed = redis.call("SET", KEYS[4], lease_payload, "EX", tonumber(ARGV[2]), "NX")
 if not claimed then
   return "ERR:REPLAY"
 end
-redis.call("SET", KEYS[5], ARGV[1], "EX", tonumber(ARGV[3]))
+redis.call("SET", KEYS[5], lease_payload, "EX", tonumber(ARGV[3]))
 return "OK"
 """
 
 
 _VERIFY_LEASE_LUA = """
 local raw_halt = redis.call("GET", KEYS[1])
+local halt_payload_epoch = nil
 if raw_halt then
   local ok, parsed = pcall(cjson.decode, raw_halt)
   if (not ok) or (type(parsed) ~= "table") or (parsed["paused"] ~= false) then
     return "ERR:HALTED"
   end
+  halt_payload_epoch = parsed["halt_epoch"]
 end
-local raw_lease = redis.call("GET", KEYS[2])
+local raw_epoch = redis.call("GET", KEYS[2])
+if raw_epoch and (tonumber(raw_epoch) == nil) then
+  return "ERR:CORRUPT_EPOCH"
+end
+local cur_epoch = tonumber(raw_epoch or "0")
+if halt_payload_epoch ~= nil and halt_payload_epoch ~= cjson.null then
+  local hp_num = tonumber(halt_payload_epoch)
+  if (hp_num == nil) or (hp_num ~= cur_epoch) then
+    return "ERR:HALTED"
+  end
+end
+local raw_lease = redis.call("GET", KEYS[3])
 if not raw_lease then
   return "ERR:LEASE_INVALID"
 end
 local ok_l, lease = pcall(cjson.decode, raw_lease)
 if (not ok_l) or (type(lease) ~= "table") or (lease["nonce"] ~= ARGV[1]) then
   return "ERR:LEASE_INVALID"
+end
+local lease_ep = lease["halt_epoch"]
+if lease_ep == nil or lease_ep == cjson.null then
+  return "ERR:EPOCH_MISMATCH"
+end
+local lease_ep_num = tonumber(lease_ep)
+if (lease_ep_num == nil) or (lease_ep_num ~= cur_epoch) then
+  return "ERR:EPOCH_MISMATCH"
 end
 return "OK"
 """
@@ -441,11 +472,17 @@ if exp_halt_ep ~= nil and exp_halt_ep ~= cjson.null then
     return "ERR:EPOCH_MISMATCH:" .. tostring(exp_halt_ep) .. ":" .. tostring(cur_epoch)
   end
 end
-local claimed = redis.call("SET", KEYS[4], ARGV[1], "EX", tonumber(ARGV[2]), "NX")
+local ok_p, lease_obj = pcall(cjson.decode, ARGV[1])
+if (not ok_p) or (type(lease_obj) ~= "table") then
+  return "ERR:CORRUPT_PAYLOAD"
+end
+lease_obj["halt_epoch"] = cur_epoch
+local lease_payload = cjson.encode(lease_obj)
+local claimed = redis.call("SET", KEYS[4], lease_payload, "EX", tonumber(ARGV[2]), "NX")
 if not claimed then
   return "ERR:REPLAY"
 end
-redis.call("SET", KEYS[5], ARGV[1], "EX", tonumber(ARGV[3]))
+redis.call("SET", KEYS[5], lease_payload, "EX", tonumber(ARGV[3]))
 return "OK"
 """
 
@@ -509,6 +546,10 @@ async def claim_action_execution(
             res = res.decode("utf-8")
         if res == "ERR:HALTED":
             raise PermissionError(f"System is in global standby. Write tool '{tool_name}' blocked.")
+        if res == "ERR:CORRUPT_EPOCH":
+            raise PermissionError(
+                f"Corrupted global halt epoch state; refusing execution of '{action_id}'."
+            )
         if isinstance(res, str) and res.startswith("ERR:EPOCH_MISMATCH:"):
             raise PermissionError(
                 f"Action '{action_id}' approval invalidated by halt epoch transition ({res})."
@@ -522,6 +563,7 @@ async def claim_action_execution(
         return nonce
 
     await assert_not_globally_halted(redis_client, tool_name=tool_name)
+    cur_epoch = await get_halt_epoch(redis_client, strict=True)
     raw_action = await _redis_get(redis_client, action_key)
     if raw_action:
         if isinstance(raw_action, (bytes, bytearray)):
@@ -535,12 +577,14 @@ async def claim_action_execution(
             if expected_epoch is None:
                 expected_epoch = act_data.get("halt_epoch")
             if expected_epoch is not None:
-                cur_epoch = await get_halt_epoch(redis_client, strict=True)
                 if int(expected_epoch) != cur_epoch:
                     raise PermissionError(
                         f"Action '{action_id}' approval invalidated by halt epoch transition "
                         f"(approved epoch {expected_epoch} != current epoch {cur_epoch})."
                     )
+    payload_obj = json.loads(payload)
+    payload_obj["halt_epoch"] = cur_epoch
+    payload = json.dumps(payload_obj)
 
     store_dict = getattr(redis_client, "store", None)
     if not has_pool and isinstance(store_dict, dict):
@@ -981,16 +1025,19 @@ async def verify_and_claim_action_execution(
             f"Action '{action_id}' approval record changed concurrently before execution."
         )
 
+    cur_epoch = await get_halt_epoch(redis_client, strict=True)
     expected_epoch = latest_record.get("approved_halt_epoch")
     if expected_epoch is None:
         expected_epoch = latest_record.get("halt_epoch")
     if expected_epoch is not None:
-        cur_epoch = await get_halt_epoch(redis_client, strict=True)
         if int(expected_epoch) != cur_epoch:
             raise PermissionError(
                 f"Action '{action_id}' approval invalidated by halt epoch transition "
                 f"(approved epoch {expected_epoch} != current epoch {cur_epoch})."
             )
+    payload_obj = json.loads(payload)
+    payload_obj["halt_epoch"] = cur_epoch
+    payload = json.dumps(payload_obj)
 
     store_dict = getattr(redis_client, "store", None)
     if isinstance(store_dict, dict):
@@ -1034,8 +1081,13 @@ async def verify_execution_lease(
     tool_name: str,
     nonce: str,
 ) -> None:
-    """Verify global halt is clear and the active execution lease matches nonce immediately before HTTP mutation."""
-    from shared.sag.halt import GLOBAL_HALT_KEY, assert_not_globally_halted
+    """Verify global halt is clear, lease nonce matches, and halt epoch matches immediately before HTTP mutation."""
+    from shared.sag.halt import (
+        GLOBAL_HALT_EPOCH_KEY,
+        GLOBAL_HALT_KEY,
+        assert_not_globally_halted,
+        get_halt_epoch,
+    )
 
     if redis_client is None or not nonce:
         raise PermissionError("Execution lease cannot be verified: Redis client or lease nonce missing.")
@@ -1049,7 +1101,14 @@ async def verify_execution_lease(
     )
     if has_pool and callable(getattr(redis_client, "eval", None)):
         eval_fn = getattr(redis_client, "eval")
-        eval_args = (_VERIFY_LEASE_LUA, 2, GLOBAL_HALT_KEY, lease_key, nonce)
+        eval_args = (
+            _VERIFY_LEASE_LUA,
+            3,
+            GLOBAL_HALT_KEY,
+            GLOBAL_HALT_EPOCH_KEY,
+            lease_key,
+            nonce,
+        )
         if asyncio.iscoroutinefunction(eval_fn):
             res = await eval_fn(*eval_args)
         else:
@@ -1060,6 +1119,14 @@ async def verify_execution_lease(
             res = res.decode("utf-8")
         if res == "ERR:HALTED":
             raise PermissionError(f"System is in global standby. Write tool '{tool_name}' blocked.")
+        if res == "ERR:CORRUPT_EPOCH":
+            raise PermissionError(
+                f"Corrupted global halt epoch state; refusing execution of '{action_id}'."
+            )
+        if res == "ERR:EPOCH_MISMATCH":
+            raise PermissionError(
+                f"Execution lease invalidated by halt epoch transition for action '{action_id}' (tool '{canonical}')."
+            )
         if res == "ERR:LEASE_INVALID":
             raise PermissionError(
                 f"Execution lease invalid or expired for action '{action_id}' (tool '{canonical}')."
@@ -1095,6 +1162,24 @@ async def verify_execution_lease(
     if not isinstance(lease_data, dict) or lease_data.get("nonce") != nonce:
         raise PermissionError(
             f"Execution lease mismatch for action '{action_id}' (tool '{canonical}')."
+        )
+
+    cur_epoch = await get_halt_epoch(redis_client, strict=True)
+    lease_epoch = lease_data.get("halt_epoch")
+    if lease_epoch is None or isinstance(lease_epoch, bool):
+        raise PermissionError(
+            f"Execution lease missing halt_epoch for action '{action_id}' (tool '{canonical}')."
+        )
+    try:
+        lease_epoch_int = int(lease_epoch)
+    except (TypeError, ValueError) as exc:
+        raise PermissionError(
+            f"Corrupted halt_epoch in execution lease for action '{action_id}': {exc}"
+        ) from exc
+    if lease_epoch_int != cur_epoch:
+        raise PermissionError(
+            f"Execution lease invalidated by halt epoch transition for action '{action_id}' "
+            f"(lease epoch {lease_epoch_int} != current epoch {cur_epoch})."
         )
 
 

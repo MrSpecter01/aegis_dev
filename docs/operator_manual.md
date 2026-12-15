@@ -158,6 +158,36 @@ Configure under `ledger:` in `config/system.yaml` (or via `AEGIS_DUMP_IDLE_SECON
 - `redis_ttl_seconds`: Expiration TTL in seconds applied to all `incident:<id>:*` Redis keys after closure or idle archival so Redis memory stays bounded while disk copies remain permanent (set `0` to disable automatic Redis key expiration).
 - `storage_path`: Target disk directory for archived incident folders (default `/data/incidents`).
 
+#### External WORM Ledger Archival (S3 Object Lock)
+By default, `ledger.archive.backend` is `"local"` (`LocalWormArchiver`), which writes tamper-evident SHA-256 hash-chained and optionally HMAC-signed bundles to local disk. For externally enforced Write-Once-Read-Many (WORM) retention, Aegis includes a pluggable `S3ObjectLockArchiver` (`backend: "s3"` or `"s3_object_lock"`) supporting AWS S3 and S3-compatible endpoints (such as MinIO) with **Object Lock** enabled at bucket creation.
+
+1. **Install optional dependency:** `uv sync --extra s3` (or `pip install boto3>=1.34.0`).
+2. **Configure `config/system.yaml`** (or use `AEGIS_LEDGER_ARCHIVE_*` environment variables):
+   ```yaml
+   ledger:
+     archive:
+       enabled: true
+       backend: "s3"
+       retention_days: 90
+       signing_key: "" # or set AEGIS_LEDGER_SIGNING_KEY (required in AEGIS_ENV=production)
+       backend_options:
+         bucket: "aegis-worm-audit"
+         prefix: "aegis-ledger-archive"   # optional
+         region: "us-east-1"              # optional
+         endpoint_url: ""                 # optional (e.g. http://minio:9000)
+         object_lock_mode: "COMPLIANCE"   # COMPLIANCE (default) or GOVERNANCE
+         kms_key_id: ""                   # optional AWS KMS key ID/ARN
+   ```
+3. **Environment Variable Overrides:**
+   - `AEGIS_LEDGER_ARCHIVE_ENABLED`, `AEGIS_LEDGER_ARCHIVE_BACKEND` (`local` / `s3`), `AEGIS_LEDGER_SIGNING_KEY`, `AEGIS_LEDGER_ARCHIVE_RETENTION_DAYS`
+   - `AEGIS_LEDGER_ARCHIVE_S3_BUCKET`, `AEGIS_LEDGER_ARCHIVE_S3_PREFIX`, `AEGIS_LEDGER_ARCHIVE_S3_REGION`, `AEGIS_LEDGER_ARCHIVE_S3_ENDPOINT_URL`, `AEGIS_LEDGER_ARCHIVE_S3_OBJECT_LOCK_MODE`, `AEGIS_LEDGER_ARCHIVE_S3_KMS_KEY_ID`
+4. **Local S3 Object Lock Testing (Optional MinIO Profile):**
+   Start a local MinIO service bound to loopback (`127.0.0.1:9099`, console `127.0.0.1:9098`):
+   ```bash
+   COMPOSE_PROFILES=worm docker compose -f deploy/docker-compose.yml up -d minio
+   ```
+   Create a bucket with Object Lock enabled (e.g. `mc mb --with-lock local/aegis-worm-audit`), then set `endpoint_url: "http://127.0.0.1:9099"` (or `http://minio:9000` inside Compose).
+
 ---
 
 ## 3. Human-in-the-Loop (HITL) & Emergency Controls

@@ -193,6 +193,18 @@ def load_system_config(config_path: Optional[Union[str, Path]] = None) -> System
             config.ledger.archive.retention_days = int(os.environ["AEGIS_LEDGER_ARCHIVE_RETENTION_DAYS"])
         except ValueError as exc:
             logger.warning("Invalid AEGIS_LEDGER_ARCHIVE_RETENTION_DAYS: %s", exc)
+    s3_env_map = (
+        ("AEGIS_LEDGER_ARCHIVE_S3_BUCKET", "bucket"),
+        ("AEGIS_LEDGER_ARCHIVE_S3_PREFIX", "prefix"),
+        ("AEGIS_LEDGER_ARCHIVE_S3_REGION", "region"),
+        ("AEGIS_LEDGER_ARCHIVE_S3_ENDPOINT_URL", "endpoint_url"),
+        ("AEGIS_LEDGER_ARCHIVE_S3_OBJECT_LOCK_MODE", "object_lock_mode"),
+        ("AEGIS_LEDGER_ARCHIVE_S3_KMS_KEY_ID", "kms_key_id"),
+    )
+    for env_name, opt_key in s3_env_map:
+        env_val = os.getenv(env_name)
+        if env_val:
+            config.ledger.archive.backend_options[opt_key] = env_val.strip()
     if os.getenv("AEGIS_SNAPSHOT_PATH"):
         config.topology.snapshot_path = os.environ["AEGIS_SNAPSHOT_PATH"]
 

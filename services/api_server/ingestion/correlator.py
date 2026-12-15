@@ -14,6 +14,7 @@ from shared.config.schemas import IngestionConfig
 from shared.models.alerts import Alert, AlertGroup
 from shared.models.enums import Severity
 from services.api_server.incident_store import (
+    build_incident_state,
     generate_incident_id,
     create_incident,
     get_incident,
@@ -156,14 +157,33 @@ class AlertCorrelator:
         incident_id: str,
         group: AlertGroup,
         fingerprint: str,
-        ns_key: str,
+        ns_key: Optional[str],
         idem_key: Optional[str] = None,
         claim_token: Optional[str] = None,
+        incident_state_data: Optional[Dict[str, Any]] = None,
+        recurrence_update: Optional[Tuple[str, str, int]] = None,
+        set_fp: bool = True,
     ) -> bool:
-        """Atomically persist related correlation keys when backed by real Redis."""
+        """Atomically persist related correlation keys, guarded by claim ownership."""
+        state_key = f"incident:{incident_id}:state"
         group_key = f"incident:{incident_id}:alert_group"
         group_json = group.model_dump_json()
         fp_key = f"incident:fingerprints:{fingerprint}"
+
+        def _queue_pipe_writes(pipe: Any) -> None:
+            if incident_state_data is not None:
+                pipe.set(state_key, json.dumps(incident_state_data))
+            if recurrence_update is not None:
+                rec_key, rec_json, rec_ttl = recurrence_update
+                pipe.set(rec_key, rec_json)
+                pipe.expire(rec_key, rec_ttl)
+            pipe.set(group_key, group_json)
+            if set_fp:
+                pipe.set(fp_key, incident_id)
+            pipe.expire(fp_key, self.config.fingerprint_ttl_seconds)
+            if ns_key:
+                pipe.sadd(ns_key, incident_id)
+                pipe.expire(ns_key, self.config.correlation_window_seconds * 2)
 
         if self._is_real_redis():
             if idem_key and claim_token:
@@ -181,11 +201,7 @@ class AlertCorrelator:
                             )
                             return False
                         pipe.multi()
-                        pipe.set(group_key, group_json)
-                        pipe.set(fp_key, incident_id)
-                        pipe.expire(fp_key, self.config.fingerprint_ttl_seconds)
-                        pipe.sadd(ns_key, incident_id)
-                        pipe.expire(ns_key, self.config.correlation_window_seconds * 2)
+                        _queue_pipe_writes(pipe)
                         pipe.set(idem_key, incident_id, ex=self.config.fingerprint_ttl_seconds)
                         pipe.execute()
                         return True
@@ -197,11 +213,7 @@ class AlertCorrelator:
                         return False
 
             with self.redis.pipeline(transaction=True) as pipe:
-                pipe.set(group_key, group_json)
-                pipe.set(fp_key, incident_id)
-                pipe.expire(fp_key, self.config.fingerprint_ttl_seconds)
-                pipe.sadd(ns_key, incident_id)
-                pipe.expire(ns_key, self.config.correlation_window_seconds * 2)
+                _queue_pipe_writes(pipe)
                 if idem_key:
                     pipe.set(idem_key, incident_id)
                     pipe.expire(idem_key, self.config.fingerprint_ttl_seconds)
@@ -218,13 +230,22 @@ class AlertCorrelator:
                     )
                     return False
 
+            if incident_state_data is not None:
+                self.redis.set(state_key, json.dumps(incident_state_data))
+            if recurrence_update is not None:
+                rec_key, rec_json, rec_ttl = recurrence_update
+                self.redis.set(rec_key, rec_json)
+                if hasattr(self.redis, "expire"):
+                    self.redis.expire(rec_key, rec_ttl)
             self.redis.set(group_key, group_json)
-            self.redis.set(fp_key, incident_id)
+            if set_fp:
+                self.redis.set(fp_key, incident_id)
             if hasattr(self.redis, "expire"):
                 self.redis.expire(fp_key, self.config.fingerprint_ttl_seconds)
-            self.redis.sadd(ns_key, incident_id)
-            if hasattr(self.redis, "expire"):
-                self.redis.expire(ns_key, self.config.correlation_window_seconds * 2)
+            if ns_key:
+                self.redis.sadd(ns_key, incident_id)
+                if hasattr(self.redis, "expire"):
+                    self.redis.expire(ns_key, self.config.correlation_window_seconds * 2)
             if idem_key:
                 self._set_key_with_ttl(idem_key, incident_id, self.config.fingerprint_ttl_seconds)
             return True
@@ -263,13 +284,13 @@ class AlertCorrelator:
 
         return active_candidates
 
-    def _record_and_check_recurrence(
+    def _prepare_recurrence_update(
         self,
         alert: Alert,
         incident_id: str,
         now: datetime,
-    ) -> Tuple[bool, int, List[Dict[str, Any]]]:
-        """Track recurring incidents within recurrence_window_seconds, pruning stale entries."""
+    ) -> Tuple[bool, int, List[Dict[str, Any]], Tuple[str, str, int]]:
+        """Compute recurrence state and pending Redis write without mutating Redis yet."""
         window_seconds = max(1, int(getattr(self.config, "recurrence_window_seconds", 900)))
         threshold = max(2, int(getattr(self.config, "recurrence_threshold", 3)))
         rec_key = f"recurrence:history:{alert.namespace}:{alert.service}:{alert.alertname}"
@@ -349,12 +370,28 @@ class AlertCorrelator:
             "service": alert.service,
             "state": "NEW",
         })
-        self.redis.set(rec_key, json.dumps(fresh_history))
-        self.redis.expire(rec_key, window_seconds)
 
         recurrence_count = len(fresh_history)
         is_chronic = recurrence_count >= threshold
-        return is_chronic, recurrence_count, prior_within_window[-3:]
+        return is_chronic, recurrence_count, prior_within_window[-3:], (
+            rec_key,
+            json.dumps(fresh_history),
+            window_seconds,
+        )
+
+    def _record_and_check_recurrence(
+        self,
+        alert: Alert,
+        incident_id: str,
+        now: datetime,
+    ) -> Tuple[bool, int, List[Dict[str, Any]]]:
+        """Track recurring incidents within recurrence_window_seconds, pruning stale entries."""
+        is_chronic, recurrence_count, prior_within_window, (rec_key, rec_json, window_seconds) = (
+            self._prepare_recurrence_update(alert, incident_id, now)
+        )
+        self.redis.set(rec_key, rec_json)
+        self.redis.expire(rec_key, window_seconds)
+        return is_chronic, recurrence_count, prior_within_window
 
     def _claim_idempotency(
         self,
@@ -642,9 +679,15 @@ class AlertCorrelator:
                         grp.related_alerts.append(a)
                 if fingerprint not in grp.fingerprints:
                     grp.fingerprints.append(fingerprint)
-                self.save_alert_group(existing_inc_id, grp)
-                self.redis.expire(f"incident:fingerprints:{fingerprint}", self.config.fingerprint_ttl_seconds)
-                if idem_key and not self._finalize_idempotency(idem_key, existing_inc_id, claim_token=claim_token):
+                if not self._persist_correlation_keys(
+                    existing_inc_id,
+                    grp,
+                    fingerprint,
+                    ns_key=None,
+                    idem_key=idem_key,
+                    claim_token=claim_token,
+                    set_fp=False,
+                ):
                     return self._existing_incident_from_idem(idem_key)
                 logger.info(f"Deduplicated alert {fingerprint} into existing incident {existing_inc_id}")
                 return existing_inc_id
@@ -803,7 +846,7 @@ class AlertCorrelator:
             return self._existing_incident_from_idem(idem_key)
 
         incident_id = generate_incident_id(self.redis)
-        is_chronic, rec_count, recent_recs = self._record_and_check_recurrence(
+        is_chronic, rec_count, recent_recs, recurrence_update = self._prepare_recurrence_update(
             first_alert,
             incident_id,
             now,
@@ -827,7 +870,7 @@ class AlertCorrelator:
             ingested_entity_type=(ingest_meta or {}).get("ingested_entity_type"),
         )
 
-        create_incident(self.redis, incident_id, alert_group)
+        incident_state_data = build_incident_state(incident_id, alert_group)
         if not self._persist_correlation_keys(
             incident_id,
             alert_group,
@@ -835,6 +878,8 @@ class AlertCorrelator:
             ns_key,
             idem_key=idem_key,
             claim_token=claim_token,
+            incident_state_data=incident_state_data,
+            recurrence_update=recurrence_update,
         ):
             return self._existing_incident_from_idem(idem_key)
 

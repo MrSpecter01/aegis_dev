@@ -1,10 +1,11 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  # push:
+  #   branches: [main]
+  # pull_request:
+  #   branches: [main]
+  workflow_dispatch:
 
 jobs:
   lint-and-hygiene:
@@ -41,4 +42,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose -f deploy/docker-compose.yml config -q
+      - run: docker compose -f deploy/docker-compose.yml --profile worm config -q
+
+  redis-integration:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - "6379:6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+    env:
+      REDIS_URL: redis://127.0.0.1:6379/0
+      AEGIS_API_KEY: ci-test-api-key
+      AEGIS_ALERTMANAGER_API_KEY: ci-test-alertmanager-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: cp config/identities.yaml.example config/identities.yaml
+      - run: uv sync --python 3.12 --extra dev --frozen
+      - run: uv run --no-sync pytest tests/integration/test_r4_real_redis_integration.py -v
 

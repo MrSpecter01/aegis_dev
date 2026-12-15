@@ -246,18 +246,24 @@ async def append_ledger_entry_async(
 def get_ledger_entries(
     redis_client: Optional[redis.Redis],
     incident_id: str,
+    *,
+    strict: bool = False,
 ) -> List[LedgerEntry]:
     if redis_client is None:
         return []
     key = f"incident:{incident_id}:ledger"
     raw_entries = redis_client.lrange(key, 0, -1)
     entries: List[LedgerEntry] = []
-    for raw in raw_entries:
+    for idx, raw in enumerate(raw_entries):
         try:
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8")
             entries.append(LedgerEntry.model_validate_json(raw))
         except Exception as exc:
+            if strict:
+                raise ValueError(
+                    f"Corrupt ledger entry at index {idx} for incident {incident_id}: {exc}"
+                ) from exc
             logger.warning("Failed to validate ledger entry for incident %s: %s", incident_id, exc)
     return entries
 

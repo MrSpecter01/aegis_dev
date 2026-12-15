@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -72,6 +73,74 @@ def _resolve_archive_root(storage_path: str) -> Path:
     return target_path
 
 
+def _validate_archive_incident_id(incident_id: str) -> str:
+    safe_id = Path(incident_id).name
+    if not safe_id or safe_id in (".", "..") or safe_id != incident_id:
+        raise ValueError(f"Invalid incident_id for archive path: '{incident_id}'")
+    return safe_id
+
+
+def _render_report_markdown(report: IncidentReport) -> str:
+    md_text = getattr(report, "markdown_content", None)
+    if md_text:
+        return md_text.strip() + "\n"
+    return (
+        f"# Incident Report — {report.title}\n\n"
+        f"- **Incident ID:** {report.incident_id}\n"
+        f"- **Severity:** {report.severity}\n"
+        f"- **Service:** {report.affected_service} ({report.affected_namespace})\n\n"
+        f"## Root Cause Summary\n{report.root_cause_summary}\n"
+    )
+
+
+def _require_signing_key_if_enforced(config: LedgerArchiveConfig) -> None:
+    env_mode = (os.getenv("AEGIS_ENV") or "").strip().lower()
+    require_key = env_mode == "production" or bool(getattr(config, "require_signing_key", False))
+    if require_key and not (config.signing_key or "").strip():
+        raise ValueError("Ledger archive signing_key is required in production or enforced mode")
+
+
+def _verify_archive_bundle(
+    incident_id: str,
+    entries: List[LedgerEntry],
+    manifest: Any,
+    effective_signing_key: str,
+) -> List[str]:
+    """Validate manifest metadata, bundle digest, ledger chain, and HMAC signature."""
+    if not isinstance(manifest, dict):
+        return ["Manifest must be a JSON object"]
+
+    errors: List[str] = []
+    if manifest.get("incident_id") != incident_id:
+        errors.append(f"Manifest incident_id mismatch: {manifest.get('incident_id')} != {incident_id}")
+
+    actual_bundle_hash = compute_bundle_sha256(entries)
+    if manifest.get("bundle_sha256") != actual_bundle_hash:
+        errors.append("bundle_sha256 mismatch against archived ledger_full.json")
+
+    chain_ok, chain_errors = verify_ledger_chain(entries)
+    if not chain_ok:
+        errors.extend(chain_errors)
+
+    expected_tip = (entries[-1].entry_hash or "") if entries else GENESIS_HASH
+    if manifest.get("tip_hash") != expected_tip:
+        errors.append("tip_hash mismatch against archived ledger tail")
+
+    sig = manifest.get("hmac_sha256")
+    if sig is not None:
+        if not effective_signing_key:
+            errors.append("Manifest contains hmac_sha256 signature but no signing_key was provided")
+        else:
+            unsigned = {k: v for k, v in manifest.items() if k != "hmac_sha256"}
+            expected_sig = sign_manifest_hmac(unsigned, effective_signing_key)
+            if not hmac.compare_digest(str(sig), expected_sig):
+                errors.append("HMAC-SHA256 signature verification failed")
+    elif effective_signing_key:
+        errors.append("signing_key provided for verification, but manifest is unsigned")
+
+    return errors
+
+
 @runtime_checkable
 class LedgerArchiver(Protocol):
     """Protocol implemented by all pluggable WORM ledger archive backends."""
@@ -99,10 +168,7 @@ class LocalWormArchiver:
         self.base_dir = _resolve_archive_root(config.local_path)
 
     def _incident_dir(self, incident_id: str) -> Path:
-        safe_id = Path(incident_id).name
-        if not safe_id or safe_id in (".", "..") or safe_id != incident_id:
-            raise ValueError(f"Invalid incident_id for archive path: '{incident_id}'")
-        return self.base_dir / safe_id
+        return self.base_dir / _validate_archive_incident_id(incident_id)
 
     @staticmethod
     def _write_and_fsync(path: Path, content: str) -> None:
@@ -136,10 +202,7 @@ class LocalWormArchiver:
         topology_snapshot: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Atomically stage and publish a tamper-evident local archive bundle."""
-        env_mode = (os.getenv("AEGIS_ENV") or "").strip().lower()
-        require_key = env_mode == "production" or bool(getattr(self.config, "require_signing_key", False))
-        if require_key and not (self.config.signing_key or "").strip():
-            raise ValueError("Ledger archive signing_key is required in production or enforced mode")
+        _require_signing_key_if_enforced(self.config)
 
         chain_valid, chain_errors = verify_ledger_chain(entries)
         if not chain_valid:
@@ -171,18 +234,7 @@ class LocalWormArchiver:
 
             if report is not None:
                 report_path = staging_dir / "report.md"
-                md_text = getattr(report, "markdown_content", None)
-                if md_text:
-                    report_text = md_text.strip() + "\n"
-                else:
-                    report_text = (
-                        f"# Incident Report — {report.title}\n\n"
-                        f"- **Incident ID:** {report.incident_id}\n"
-                        f"- **Severity:** {report.severity}\n"
-                        f"- **Service:** {report.affected_service} ({report.affected_namespace})\n\n"
-                        f"## Root Cause Summary\n{report.root_cause_summary}\n"
-                    )
-                self._write_and_fsync(report_path, report_text)
+                self._write_and_fsync(report_path, _render_report_markdown(report))
                 written_files.append(report_path)
 
             if topology_snapshot is not None:
@@ -254,37 +306,233 @@ class LocalWormArchiver:
         except Exception as exc:
             return False, [f"Failed to parse archived manifest: {exc}"]
 
-        if not isinstance(manifest, dict):
-            return False, ["Manifest must be a JSON object"]
+        errors = _verify_archive_bundle(
+            incident_id=incident_id,
+            entries=entries,
+            manifest=manifest,
+            effective_signing_key=signing_key or self.config.signing_key,
+        )
+        return (len(errors) == 0), errors
 
-        if manifest.get("incident_id") != incident_id:
-            errors.append(f"Manifest incident_id mismatch: {manifest.get('incident_id')} != {incident_id}")
 
-        actual_bundle_hash = compute_bundle_sha256(entries)
-        if manifest.get("bundle_sha256") != actual_bundle_hash:
-            errors.append("bundle_sha256 mismatch against archived ledger_full.json")
+class S3ObjectLockArchiver:
+    """External S3 Object Lock WORM ledger archiver (AWS S3 or S3-compatible endpoint)."""
 
-        chain_ok, chain_errors = verify_ledger_chain(entries)
-        if not chain_ok:
-            errors.extend(chain_errors)
+    def __init__(
+        self,
+        config: LedgerArchiveConfig,
+        s3_client: Optional[Any] = None,
+    ) -> None:
+        self.config = config
+        opts = dict(getattr(config, "backend_options", None) or {})
+        self.bucket = str(opts.get("bucket") or "").strip()
+        if not self.bucket:
+            raise ValueError("S3ObjectLockArchiver requires backend_options['bucket']")
+        raw_prefix = "aegis-ledger-archive" if opts.get("prefix") is None else str(opts.get("prefix"))
+        self.prefix = raw_prefix.strip().strip("/")
+        self.region = str(opts.get("region") or "").strip() or None
+        self.endpoint_url = str(opts.get("endpoint_url") or "").strip() or None
+        self.object_lock_mode = str(opts.get("object_lock_mode") or "COMPLIANCE").strip().upper()
+        if self.object_lock_mode not in ("COMPLIANCE", "GOVERNANCE"):
+            raise ValueError(
+                f"Invalid S3 object_lock_mode '{self.object_lock_mode}'; expected COMPLIANCE or GOVERNANCE"
+            )
+        self.kms_key_id = str(opts.get("kms_key_id") or "").strip() or None
+        self._s3_client = s3_client
 
-        expected_tip = (entries[-1].entry_hash or "") if entries else GENESIS_HASH
-        if manifest.get("tip_hash") != expected_tip:
-            errors.append("tip_hash mismatch against archived ledger tail")
+    def _get_client(self) -> Any:
+        if self._s3_client is not None:
+            return self._s3_client
+        try:
+            import boto3  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise RuntimeError(
+                "boto3 is required for the 's3' ledger archive backend. "
+                "Install with 'uv sync --extra s3' or 'pip install boto3'."
+            ) from exc
+        kwargs: Dict[str, Any] = {}
+        if self.region:
+            kwargs["region_name"] = self.region
+        if self.endpoint_url:
+            kwargs["endpoint_url"] = self.endpoint_url
+        self._s3_client = boto3.client("s3", **kwargs)
+        return self._s3_client
 
-        effective_key = signing_key or self.config.signing_key
-        sig = manifest.get("hmac_sha256")
-        if sig is not None:
-            if not effective_key:
-                errors.append("Manifest contains hmac_sha256 signature but no signing_key was provided")
-            else:
-                unsigned = {k: v for k, v in manifest.items() if k != "hmac_sha256"}
-                expected_sig = sign_manifest_hmac(unsigned, effective_key)
-                if not hmac.compare_digest(str(sig), expected_sig):
-                    errors.append("HMAC-SHA256 signature verification failed")
-        elif effective_key:
-            errors.append("signing_key provided for verification, but manifest is unsigned")
+    def _object_key(self, incident_id: str, filename: str) -> str:
+        safe_id = _validate_archive_incident_id(incident_id)
+        if self.prefix:
+            return f"{self.prefix}/{safe_id}/{filename}"
+        return f"{safe_id}/{filename}"
 
+    @staticmethod
+    def _is_not_found(exc: Exception) -> bool:
+        if isinstance(exc, FileNotFoundError):
+            return True
+        resp = getattr(exc, "response", None)
+        if isinstance(resp, dict):
+            code = str(resp.get("Error", {}).get("Code") or "")
+            if code in ("404", "NoSuchKey", "NotFound"):
+                return True
+        return False
+
+    def _put_locked_object(
+        self,
+        client: Any,
+        key: str,
+        text: str,
+        content_type: str,
+        retain_until: datetime,
+    ) -> None:
+        body = text.encode("utf-8")
+        checksum_sha256 = base64.b64encode(hashlib.sha256(body).digest()).decode("ascii")
+        put_kwargs: Dict[str, Any] = {
+            "Bucket": self.bucket,
+            "Key": key,
+            "Body": body,
+            "ContentType": content_type,
+            "ObjectLockMode": self.object_lock_mode,
+            "ObjectLockRetainUntilDate": retain_until,
+            "ChecksumSHA256": checksum_sha256,
+        }
+        if self.kms_key_id:
+            put_kwargs["ServerSideEncryption"] = "aws:kms"
+            put_kwargs["SSEKMSKeyId"] = self.kms_key_id
+        client.put_object(**put_kwargs)
+
+    def _read_text_object(self, client: Any, key: str) -> str:
+        resp = client.get_object(Bucket=self.bucket, Key=key)
+        raw_body = resp["Body"].read()
+        if isinstance(raw_body, (bytes, bytearray)):
+            return raw_body.decode("utf-8")
+        return str(raw_body)
+
+    def export(
+        self,
+        incident_id: str,
+        entries: List[LedgerEntry],
+        report: Optional[IncidentReport] = None,
+        topology_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Validate, sign, and upload an Object-Lock-protected ledger bundle to S3."""
+        _require_signing_key_if_enforced(self.config)
+        safe_id = _validate_archive_incident_id(incident_id)
+
+        chain_valid, chain_errors = verify_ledger_chain(entries)
+        if not chain_valid:
+            raise ValueError(
+                f"Refusing to export archive for incident '{safe_id}': "
+                f"broken ledger hash chain ({'; '.join(chain_errors)})"
+            )
+
+        client = self._get_client()
+        manifest_key = self._object_key(safe_id, "manifest.json")
+        manifest_exists = False
+        try:
+            client.head_object(Bucket=self.bucket, Key=manifest_key)
+            manifest_exists = True
+        except Exception as exc:
+            if not self._is_not_found(exc):
+                raise
+
+        if manifest_exists:
+            ok, errs = self.verify(safe_id)
+            if ok:
+                raise FileExistsError(
+                    f"Verified S3 WORM archive already exists for incident '{safe_id}' at s3://{self.bucket}/{manifest_key}"
+                )
+            raise RuntimeError(
+                f"Existing S3 archive for '{safe_id}' is partial or corrupt: {errs}"
+            )
+
+        manifest = build_archive_manifest(
+            incident_id=safe_id,
+            entries=entries,
+            signing_key=self.config.signing_key,
+            retention_days=self.config.retention_days,
+        )
+        retain_until_dt = datetime.fromisoformat(manifest["retain_until"])
+
+        ledger_payload = [e.model_dump(mode="json") for e in entries]
+        self._put_locked_object(
+            client,
+            self._object_key(safe_id, "ledger_full.json"),
+            json.dumps(ledger_payload, indent=2),
+            "application/json",
+            retain_until_dt,
+        )
+        if report is not None:
+            self._put_locked_object(
+                client,
+                self._object_key(safe_id, "report.md"),
+                _render_report_markdown(report),
+                "text/markdown; charset=utf-8",
+                retain_until_dt,
+            )
+        if topology_snapshot is not None:
+            self._put_locked_object(
+                client,
+                self._object_key(safe_id, "topology_snapshot.json"),
+                json.dumps(topology_snapshot, indent=2, default=str),
+                "application/json",
+                retain_until_dt,
+            )
+        self._put_locked_object(
+            client,
+            manifest_key,
+            json.dumps(manifest, indent=2),
+            "application/json",
+            retain_until_dt,
+        )
+
+        incident_prefix = f"{self.prefix}/{safe_id}" if self.prefix else safe_id
+        return {
+            "backend": "s3",
+            "storage_semantics": "s3_object_lock_worm",
+            "bucket": self.bucket,
+            "prefix": incident_prefix,
+            "manifest_key": manifest_key,
+            "object_lock_mode": self.object_lock_mode,
+            "manifest": manifest,
+        }
+
+    def verify(self, incident_id: str, signing_key: str = "") -> Tuple[bool, List[str]]:
+        """Download and verify archived S3 ledger bundle hash, chain, and HMAC signature."""
+        safe_id = _validate_archive_incident_id(incident_id)
+        client = self._get_client()
+        ledger_key = self._object_key(safe_id, "ledger_full.json")
+        manifest_key = self._object_key(safe_id, "manifest.json")
+
+        try:
+            raw_ledger = self._read_text_object(client, ledger_key)
+        except Exception as exc:
+            if self._is_not_found(exc):
+                return False, [f"Missing archived ledger object: s3://{self.bucket}/{ledger_key}"]
+            return False, [f"Failed to read archived ledger object: {exc}"]
+
+        try:
+            raw_manifest = self._read_text_object(client, manifest_key)
+        except Exception as exc:
+            if self._is_not_found(exc):
+                return False, [f"Missing archived manifest object: s3://{self.bucket}/{manifest_key}"]
+            return False, [f"Failed to read archived manifest object: {exc}"]
+
+        try:
+            parsed_entries = json.loads(raw_ledger)
+            entries = [LedgerEntry.model_validate(item) for item in parsed_entries]
+        except Exception as exc:
+            return False, [f"Failed to parse archived ledger: {exc}"]
+
+        try:
+            manifest = json.loads(raw_manifest)
+        except Exception as exc:
+            return False, [f"Failed to parse archived manifest: {exc}"]
+
+        errors = _verify_archive_bundle(
+            incident_id=safe_id,
+            entries=entries,
+            manifest=manifest,
+            effective_signing_key=signing_key or self.config.signing_key,
+        )
         return (len(errors) == 0), errors
 
 
@@ -320,4 +568,6 @@ def build_archiver(config: LedgerArchiveConfig) -> LedgerArchiver:
 
 
 register_archiver("local", LocalWormArchiver)
+register_archiver("s3", S3ObjectLockArchiver)
+register_archiver("s3_object_lock", S3ObjectLockArchiver)
 

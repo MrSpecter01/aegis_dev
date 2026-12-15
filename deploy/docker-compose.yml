@@ -687,6 +687,31 @@ services:
 
 
 
+  # ---------------------------------------------------------------------------
+  # MinIO — optional local S3 Object Lock WORM endpoint (profile: worm)
+  # ---------------------------------------------------------------------------
+  minio:
+    image: minio/minio:latest
+    container_name: aegis-minio
+    profiles:
+      - worm
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9099}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9098}:9001"
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-aegis-minio}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-aegis-minio-dev-secret}
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/minio/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+
 # ---------------------------------------------------------------------------
 # Named volumes — persist data across docker compose down/up
 # ---------------------------------------------------------------------------
@@ -698,6 +723,7 @@ volumes:
   grafana-data:
   loki-data:
   tempo-data:
+  minio-data:
 
 networks:
   default:

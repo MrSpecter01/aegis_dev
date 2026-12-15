@@ -237,6 +237,8 @@ To connect Aegis to your own live services or production environment, configure 
    Customize agent persona definitions (`agents.yaml`, `tasks.yaml`) or system prompt templates if your environment requires specialized domain instructions.
 10. **Multi-Entity Identities & RBAC (`config/identities.yaml`, *optional*):**
     Copy `config/identities.yaml.example` to `config/identities.yaml` to configure scoped API keys and roles (`admin`, `operator`, `viewer`) for operators, Alertmanager webhooks (`alerts:ingest`), and external read-only clients via environment variable references in `deploy/.env`.
+11. **Immutable Audit Ledger & S3 Object Lock WORM Archival (`config/system.yaml`, *optional*):**
+    Enable tamper-evident local archiving (`backend: "local"`) or external S3 Object Lock WORM storage (`backend: "s3"`, compatible with AWS S3 or MinIO with Object Lock enabled) under `ledger.archive`. See the [Operator Manual](docs/operator_manual.md#to-customize-redis-disk-dump-idle-time--ram-ttl) for configuration and optional `boto3` (`uv sync --extra s3`) setup.
 
 For detailed schemas, tool adaptation notes, and step-by-step setup instructions, consult the **[Operator Manual & SRE Playbook](docs/operator_manual.md)**.
 

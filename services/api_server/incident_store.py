@@ -50,8 +50,9 @@ def generate_incident_id(redis_client: Optional[redis.Redis]) -> str:
         seq = redis_client.incr(f"incident:seq:{today}")
     return f"inc-{today}-{seq:04d}"
 
-def create_incident(redis_client: Optional[redis.Redis], incident_id: str, alert_group: AlertGroup) -> dict:
-    data = {
+def build_incident_state(incident_id: str, alert_group: AlertGroup) -> dict:
+    """Build the initial incident state payload without persisting it."""
+    return {
         "incident_id": incident_id,
         "state": IncidentState.NEW.value,
         "visited_states": [IncidentState.NEW.value],
@@ -63,6 +64,10 @@ def create_incident(redis_client: Optional[redis.Redis], incident_id: str, alert
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "retry_count": 0
     }
+
+
+def create_incident(redis_client: Optional[redis.Redis], incident_id: str, alert_group: AlertGroup) -> dict:
+    data = build_incident_state(incident_id, alert_group)
     if redis_client and isinstance(redis_client, redis.Redis):
         redis_client.set(f"incident:{incident_id}:state", json.dumps(data))
     return data
@@ -166,7 +171,21 @@ def archive_incident_to_disk(
     if hasattr(redis_client, "lrange"):
         raw_entries = redis_client.lrange(f"incident:{incident_id}:ledger", 0, -1)
         if isinstance(raw_entries, (list, tuple)):
-            entries = get_ledger_entries(redis_client, incident_id)
+            try:
+                entries = get_ledger_entries(redis_client, incident_id, strict=True)
+            except Exception as exc:
+                logger.error("Corrupt ledger entries prevent archival for %s: %s", incident_id, exc)
+                if hasattr(redis_client, "set"):
+                    redis_client.set(
+                        f"incident:{incident_id}:archive_status",
+                        json.dumps({
+                            "status": "failed",
+                            "retryable": False,
+                            "error": str(exc),
+                            "failed_at": datetime.now(timezone.utc).isoformat(),
+                        }),
+                    )
+                raise
 
     snapshot: Dict[str, Any] = {}
     if hasattr(redis_client, "get"):

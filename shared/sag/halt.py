@@ -5,7 +5,7 @@ import inspect
 import json
 import logging
 import threading
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("aegis.sag.halt")
 
@@ -328,10 +328,12 @@ async def assert_not_globally_halted(redis_client: Any, tool_name: str = "") -> 
         raise PermissionError(f"System is in global standby: {reason}")
 
 
-async def list_active_execution_leases(redis_client: Any) -> List[Dict[str, Any]]:
-    """Return active write-tool execution leases without exposing raw lease nonces."""
+async def list_active_execution_leases_with_status(
+    redis_client: Any,
+) -> Tuple[List[Dict[str, Any]], bool, Optional[str]]:
+    """Return (active_leases, scan_ok, scan_error) without exposing raw lease nonces."""
     if redis_client is None:
-        return []
+        return [], False, "redis_unavailable"
 
     pattern = "incident:*:action:*:lease:*"
     try:
@@ -407,7 +409,13 @@ async def list_active_execution_leases(redis_client: Any) -> List[Dict[str, Any]
                 "claimed_at": meta.get("claimed_at"),
                 "lease_seconds": meta.get("lease_seconds"),
             })
-        return leases
+        return leases, True, None
     except Exception as exc:
         logger.warning("Failed scanning active execution leases during pause: %s", exc)
-        return []
+        return [], False, str(exc)
+
+
+async def list_active_execution_leases(redis_client: Any) -> List[Dict[str, Any]]:
+    """Return active write-tool execution leases without exposing raw lease nonces."""
+    leases, _scan_ok, _scan_error = await list_active_execution_leases_with_status(redis_client)
+    return leases

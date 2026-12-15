@@ -125,7 +125,7 @@ async def get_system_status(request: Request):
 
 @router.post("/system/pause")
 async def pause_system(req: SystemPauseRequest, request: Request):
-    from shared.sag.halt import list_active_execution_leases, set_global_halt_state
+    from shared.sag.halt import list_active_execution_leases_with_status, set_global_halt_state
 
     redis_client = getattr(request.app.state, "redis", None)
     if redis_client is None:
@@ -141,13 +141,17 @@ async def pause_system(req: SystemPauseRequest, request: Request):
         _halt_epoch, persisted = await set_global_halt_state(redis_client, paused=True, payload=payload)
     except PermissionError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    in_flight_leases = await list_active_execution_leases(redis_client)
-    return {
+    in_flight_leases, lease_scan_ok, lease_scan_error = await list_active_execution_leases_with_status(redis_client)
+    resp = {
         "status": "paused",
         **persisted,
         "in_flight_leases": in_flight_leases,
-        "in_flight_lease_count": len(in_flight_leases),
+        "in_flight_lease_count": len(in_flight_leases) if lease_scan_ok else None,
+        "lease_scan_ok": lease_scan_ok,
     }
+    if lease_scan_error is not None:
+        resp["lease_scan_error"] = lease_scan_error
+    return resp
 
 @router.post("/system/resume")
 async def resume_system(req: SystemResumeRequest, request: Request):
