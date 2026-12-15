@@ -11,8 +11,11 @@ import uuid
 import redis
 
 from shared.config.schemas import IngestionConfig
+from shared.ledger import append_ledger_entry, compute_entry_hash
+from shared.ledger.writer import _extract_hash_from_raw
 from shared.models.alerts import Alert, AlertGroup
-from shared.models.enums import Severity
+from shared.models.enums import IncidentState, Severity
+from shared.models.ledger import LedgerEntry
 from services.api_server.incident_store import (
     build_incident_state,
     generate_incident_id,
@@ -44,6 +47,21 @@ if redis.call("GET", KEYS[1]) == ARGV[1] then
 end
 return 0
 """
+_TAKEOVER_PENDING_RESUME_LUA = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  redis.call("SET", KEYS[1], ARGV[2], "EX", tonumber(ARGV[3]))
+  return 1
+end
+return 0
+"""
+_MARK_PENDING_RESUME_LUA = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  redis.call("SET", KEYS[1], ARGV[2], "EX", tonumber(ARGV[3]))
+  return 1
+end
+return 0
+"""
+_MAX_RESOLVED_RETRIES = 16
 
 
 class AlertCorrelator:
@@ -135,7 +153,7 @@ class AlertCorrelator:
         if not idem_key:
             return None
         val = self._read_idempotency_value(idem_key)
-        if not val or val.startswith("in_progress:"):
+        if not val or val.startswith(("in_progress:", "pending_workflow:", "pending_resume:")):
             return None
         return val
 
@@ -163,12 +181,16 @@ class AlertCorrelator:
         incident_state_data: Optional[Dict[str, Any]] = None,
         recurrence_update: Optional[Tuple[str, str, int]] = None,
         set_fp: bool = True,
+        idem_value: Optional[str] = None,
+        idem_ttl: Optional[int] = None,
     ) -> bool:
         """Atomically persist related correlation keys, guarded by claim ownership."""
         state_key = f"incident:{incident_id}:state"
         group_key = f"incident:{incident_id}:alert_group"
         group_json = group.model_dump_json()
         fp_key = f"incident:fingerprints:{fingerprint}"
+        target_idem_val = idem_value if idem_value is not None else incident_id
+        target_idem_ttl = idem_ttl if idem_ttl is not None else self.config.fingerprint_ttl_seconds
 
         def _queue_pipe_writes(pipe: Any) -> None:
             if incident_state_data is not None:
@@ -202,7 +224,7 @@ class AlertCorrelator:
                             return False
                         pipe.multi()
                         _queue_pipe_writes(pipe)
-                        pipe.set(idem_key, incident_id, ex=self.config.fingerprint_ttl_seconds)
+                        pipe.set(idem_key, target_idem_val, ex=target_idem_ttl)
                         pipe.execute()
                         return True
                     except redis.WatchError:
@@ -215,8 +237,8 @@ class AlertCorrelator:
             with self.redis.pipeline(transaction=True) as pipe:
                 _queue_pipe_writes(pipe)
                 if idem_key:
-                    pipe.set(idem_key, incident_id)
-                    pipe.expire(idem_key, self.config.fingerprint_ttl_seconds)
+                    pipe.set(idem_key, target_idem_val)
+                    pipe.expire(idem_key, target_idem_ttl)
                 pipe.execute()
             return True
 
@@ -246,6 +268,66 @@ class AlertCorrelator:
                 self.redis.sadd(ns_key, incident_id)
                 if hasattr(self.redis, "expire"):
                     self.redis.expire(ns_key, self.config.correlation_window_seconds * 2)
+            if idem_key:
+                self._set_key_with_ttl(idem_key, target_idem_val, target_idem_ttl)
+            return True
+
+    def _persist_resolved_signal(
+        self,
+        incident_id: str,
+        entry: LedgerEntry,
+        sig_payload: str,
+        idem_key: Optional[str] = None,
+        claim_token: Optional[str] = None,
+    ) -> bool:
+        """Atomically persist resolved-signal ledger entry, signal payload, and idempotency finalization."""
+        if self._is_real_redis():
+            ledger_key = f"incident:{incident_id}:ledger"
+            sig_key = f"incident:{incident_id}:resolved_signals"
+            for _attempt in range(_MAX_RESOLVED_RETRIES):
+                try:
+                    with self.redis.pipeline() as pipe:
+                        watch_keys = [ledger_key]
+                        if idem_key and claim_token:
+                            watch_keys.append(idem_key)
+                        pipe.watch(*watch_keys)
+                        if idem_key and claim_token:
+                            cur_raw = pipe.get(idem_key)
+                            if isinstance(cur_raw, (bytes, bytearray)):
+                                cur_raw = cur_raw.decode("utf-8")
+                            if cur_raw != claim_token:
+                                pipe.unwatch()
+                                logger.warning(
+                                    "Lost idempotency claim ownership for %s before persisting resolved signal",
+                                    idem_key,
+                                )
+                                return False
+                        raw_tail = pipe.lindex(ledger_key, -1)
+                        prev_hash = _extract_hash_from_raw(raw_tail)
+                        entry.prev_hash = prev_hash
+                        entry.entry_hash = compute_entry_hash(entry, prev_hash)
+                        entry_json = entry.model_dump_json()
+                        pipe.multi()
+                        pipe.rpush(ledger_key, entry_json)
+                        pipe.rpush(sig_key, sig_payload)
+                        if idem_key:
+                            pipe.set(idem_key, incident_id, ex=self.config.fingerprint_ttl_seconds)
+                        pipe.execute()
+                        return True
+                except redis.WatchError:
+                    continue
+            raise RuntimeError(f"Failed to persist resolved signal for {incident_id} due to concurrent updates")
+
+        with _IDEM_LOCK:
+            if idem_key and claim_token and self._read_idempotency_value(idem_key) != claim_token:
+                logger.warning(
+                    "Lost idempotency claim ownership for %s before persisting resolved signal",
+                    idem_key,
+                )
+                return False
+            append_ledger_entry(self.redis, incident_id, entry)
+            if hasattr(self.redis, "rpush"):
+                self.redis.rpush(f"incident:{incident_id}:resolved_signals", sig_payload)
             if idem_key:
                 self._set_key_with_ttl(idem_key, incident_id, self.config.fingerprint_ttl_seconds)
             return True
@@ -413,7 +495,7 @@ class AlertCorrelator:
                 existing = self.redis.get(idem_key)
                 if isinstance(existing, (bytes, bytearray)):
                     existing = existing.decode("utf-8")
-                if not existing or str(existing).startswith("in_progress:"):
+                if not existing or str(existing).startswith(("in_progress:", "pending_workflow:", "pending_resume:")):
                     return False, None
                 return False, str(existing)
 
@@ -423,9 +505,59 @@ class AlertCorrelator:
         existing = self.redis.get(idem_key)
         if isinstance(existing, (bytes, bytearray)):
             existing = existing.decode("utf-8")
-        if not existing or str(existing).startswith("in_progress:"):
+        if not existing or str(existing).startswith(("in_progress:", "pending_workflow:", "pending_resume:")):
             return False, None
         return False, str(existing)
+
+    def _claim_or_resume_idempotency(
+        self,
+        idem_key: str,
+        claim_token: str,
+        claim_ttl: int = 120,
+    ) -> Tuple[bool, Optional[str], Optional[str], str]:
+        """Claim a fresh event or atomically resume an incident left in pending_resume state."""
+        claimed, existing_inc = self._claim_idempotency(idem_key, claim_token, claim_ttl=claim_ttl)
+        if claimed:
+            return True, None, None, claim_token
+        if existing_inc is not None:
+            return False, existing_inc, None, claim_token
+
+        val = self._read_idempotency_value(idem_key)
+        if val and val.startswith("pending_resume:"):
+            resume_inc_id = val[len("pending_resume:"):]
+            resume_token = f"pending_workflow:{resume_inc_id}:{uuid.uuid4().hex}"
+            if self._is_real_redis() and callable(getattr(self.redis, "eval", None)):
+                took_over = bool(
+                    self.redis.eval(_TAKEOVER_PENDING_RESUME_LUA, 1, idem_key, val, resume_token, claim_ttl)
+                )
+            else:
+                with _IDEM_LOCK:
+                    if self._read_idempotency_value(idem_key) == val:
+                        self._set_key_with_ttl(idem_key, resume_token, claim_ttl)
+                        took_over = True
+                    else:
+                        took_over = False
+            if took_over:
+                return True, None, resume_inc_id, resume_token
+        return False, self._existing_incident_from_idem(idem_key), None, claim_token
+
+    def _mark_pending_resume(
+        self,
+        idem_key: Optional[str],
+        pending_token: Optional[str],
+        incident_id: str,
+    ) -> None:
+        """Transition an owned pending_workflow token to pending_resume:<incident_id> on failure."""
+        if not idem_key or not pending_token:
+            return
+        resume_val = f"pending_resume:{incident_id}"
+        ttl = self.config.fingerprint_ttl_seconds
+        if self._is_real_redis() and callable(getattr(self.redis, "eval", None)):
+            self.redis.eval(_MARK_PENDING_RESUME_LUA, 1, idem_key, pending_token, resume_val, ttl)
+            return
+        with _IDEM_LOCK:
+            if self._read_idempotency_value(idem_key) == pending_token:
+                self._set_key_with_ttl(idem_key, resume_val, ttl)
 
     def _renew_idempotency_claim(
         self,
@@ -497,35 +629,81 @@ class AlertCorrelator:
         """
         idem_key = f"alert:idempotency:{event_id}" if event_id else None
         claim_token: Optional[str] = None
+        resume_incident_id: Optional[str] = None
         if idem_key:
-            claim_token = f"in_progress:{uuid.uuid4().hex}"
-            claimed, existing_inc = self._claim_idempotency(idem_key, claim_token, claim_ttl=claim_ttl)
+            initial_token = f"in_progress:{uuid.uuid4().hex}"
+            claimed, existing_inc, resume_incident_id, claim_token = self._claim_or_resume_idempotency(
+                idem_key,
+                initial_token,
+                claim_ttl=claim_ttl,
+            )
             if not claimed:
-                return existing_inc
+                if existing_inc is not None:
+                    return existing_inc
+                cur = self._read_idempotency_value(idem_key)
+                if cur and cur.startswith("pending_workflow:"):
+                    for _ in range(50):
+                        await asyncio.sleep(0.02)
+                        cur = self._read_idempotency_value(idem_key)
+                        if not cur:
+                            return None
+                        if not cur.startswith(("in_progress:", "pending_workflow:", "pending_resume:")):
+                            return cur
+                        if cur.startswith("pending_resume:"):
+                            claimed, existing_inc, resume_incident_id, claim_token = self._claim_or_resume_idempotency(
+                                idem_key,
+                                initial_token,
+                                claim_ttl=claim_ttl,
+                            )
+                            if claimed:
+                                break
+                            return existing_inc
+                if not claimed:
+                    return None
 
+        active_claim: List[Optional[str]] = [claim_token]
         renewal_task: Optional[asyncio.Task[None]] = None
-        if idem_key and claim_token:
+        if idem_key and active_claim[0]:
             async def _renew_loop() -> None:
                 interval = max(0.05, float(claim_ttl) / 3.0)
                 while True:
                     await asyncio.sleep(interval)
+                    cur_tok = active_claim[0]
+                    if not cur_tok:
+                        return
                     renewed = await asyncio.to_thread(
                         self._renew_idempotency_claim,
                         idem_key,
-                        claim_token,
+                        cur_tok,
                         claim_ttl,
                     )
                     if not renewed:
+                        if active_claim[0] != cur_tok:
+                            continue
                         return
 
             renewal_task = asyncio.create_task(_renew_loop())
 
         try:
+            if resume_incident_id:
+                alert_group = self.get_alert_group(resume_incident_id)
+                if alert_group is not None:
+                    return await self._complete_new_incident_workflow(
+                        incident_id=resume_incident_id,
+                        alert_group=alert_group,
+                        first_alert=alert_group.primary_alert,
+                        severity=alert_group.severity,
+                        ingest_meta=ingest_meta,
+                        idem_key=idem_key,
+                        claim_token=active_claim[0],
+                    )
             return await self._process_claimed(
                 raw_payload=raw_payload,
                 ingest_meta=ingest_meta,
                 idem_key=idem_key,
-                claim_token=claim_token,
+                claim_token=active_claim[0],
+                claim_ttl=claim_ttl,
+                active_claim=active_claim,
             )
         except Exception:
             if renewal_task is not None:
@@ -534,7 +712,15 @@ class AlertCorrelator:
                     await renewal_task
                 except asyncio.CancelledError:
                     pass
-            self._release_idempotency_claim(idem_key, claim_token)
+            cur_tok = active_claim[0]
+            if cur_tok and cur_tok.startswith("pending_workflow:"):
+                parts = cur_tok.split(":", 2)
+                if len(parts) >= 2 and parts[1]:
+                    self._mark_pending_resume(idem_key, cur_tok, parts[1])
+                else:
+                    self._release_idempotency_claim(idem_key, cur_tok)
+            else:
+                self._release_idempotency_claim(idem_key, cur_tok)
             raise
         finally:
             if renewal_task is not None and not renewal_task.done():
@@ -550,6 +736,8 @@ class AlertCorrelator:
         ingest_meta: Optional[Dict[str, Any]],
         idem_key: Optional[str],
         claim_token: Optional[str],
+        claim_ttl: int = 120,
+        active_claim: Optional[List[Optional[str]]] = None,
     ) -> Optional[str]:
         alerts_data = raw_payload.get("alerts", [])
         if not alerts_data:
@@ -578,39 +766,47 @@ class AlertCorrelator:
                             existing_inc_id,
                         )
                         try:
-                            from shared.ledger import append_ledger_entry_async
-                            from shared.models.enums import IncidentState
-                            from shared.models.ledger import LedgerEntry
-                            try:
-                                curr_state = IncidentState(str(inc.get("state") or "MONITORING"))
-                            except ValueError:
-                                curr_state = IncidentState.MONITORING
-                            entry = LedgerEntry(
-                                entry_id=f"led-res-{uuid.uuid4().hex[:8]}",
-                                incident_id=existing_inc_id,
-                                state=curr_state,
-                                event_type="alert_resolved_signal",
-                                source="correlator",
-                                details={
-                                    "fingerprint": fp,
-                                    "alertname": resolved_alert.alertname,
-                                    "service": resolved_alert.service,
-                                    "namespace": resolved_alert.namespace,
-                                },
+                            curr_state = IncidentState(str(inc.get("state") or "MONITORING"))
+                        except ValueError:
+                            curr_state = IncidentState.MONITORING
+                        entry = LedgerEntry(
+                            entry_id=f"led-res-{uuid.uuid4().hex[:8]}",
+                            incident_id=existing_inc_id,
+                            state=curr_state,
+                            event_type="alert_resolved_signal",
+                            source="correlator",
+                            details={
+                                "fingerprint": fp,
+                                "alertname": resolved_alert.alertname,
+                                "service": resolved_alert.service,
+                                "namespace": resolved_alert.namespace,
+                            },
+                        )
+                        sig_payload = json.dumps({
+                            "fingerprint": fp,
+                            "alertname": resolved_alert.alertname,
+                            "service": resolved_alert.service,
+                            "namespace": resolved_alert.namespace,
+                            "received_at": datetime.now(timezone.utc).isoformat(),
+                        })
+                        if self._is_real_redis():
+                            committed = await asyncio.to_thread(
+                                self._persist_resolved_signal,
+                                existing_inc_id,
+                                entry,
+                                sig_payload,
+                                idem_key,
+                                claim_token,
                             )
-                            await append_ledger_entry_async(self.redis, existing_inc_id, entry)
-                            if hasattr(self.redis, "rpush"):
-                                sig_payload = json.dumps({
-                                    "fingerprint": fp,
-                                    "alertname": resolved_alert.alertname,
-                                    "service": resolved_alert.service,
-                                    "namespace": resolved_alert.namespace,
-                                    "received_at": datetime.now(timezone.utc).isoformat(),
-                                })
-                                self.redis.rpush(f"incident:{existing_inc_id}:resolved_signals", sig_payload)
-                        except Exception as exc:
-                            logger.warning("Failed recording resolved signal for %s: %s", existing_inc_id, exc)
-                        if idem_key and not self._finalize_idempotency(idem_key, existing_inc_id, claim_token=claim_token):
+                        else:
+                            committed = self._persist_resolved_signal(
+                                existing_inc_id,
+                                entry,
+                                sig_payload,
+                                idem_key=idem_key,
+                                claim_token=claim_token,
+                            )
+                        if not committed:
                             return self._existing_incident_from_idem(idem_key)
                         return existing_inc_id
             logger.info("Ignoring resolved-only alert payload with no open incident")
@@ -679,6 +875,9 @@ class AlertCorrelator:
                         grp.related_alerts.append(a)
                 if fingerprint not in grp.fingerprints:
                     grp.fingerprints.append(fingerprint)
+                pending_token: Optional[str] = None
+                if inc_state in ("NEW", "GROUPING") and idem_key and claim_token:
+                    pending_token = f"pending_workflow:{existing_inc_id}:{uuid.uuid4().hex}"
                 if not self._persist_correlation_keys(
                     existing_inc_id,
                     grp,
@@ -687,7 +886,24 @@ class AlertCorrelator:
                     idem_key=idem_key,
                     claim_token=claim_token,
                     set_fp=False,
+                    idem_value=pending_token,
+                    idem_ttl=claim_ttl if pending_token else None,
                 ):
+                    return self._existing_incident_from_idem(idem_key)
+                if inc_state in ("NEW", "GROUPING"):
+                    if pending_token and active_claim is not None:
+                        active_claim[0] = pending_token
+                    res = await self._complete_new_incident_workflow(
+                        incident_id=existing_inc_id,
+                        alert_group=grp,
+                        first_alert=grp.primary_alert,
+                        severity=grp.severity,
+                        ingest_meta=ingest_meta,
+                        idem_key=idem_key,
+                        claim_token=pending_token or claim_token,
+                    )
+                    if res is not None:
+                        return res
                     return self._existing_incident_from_idem(idem_key)
                 logger.info(f"Deduplicated alert {fingerprint} into existing incident {existing_inc_id}")
                 return existing_inc_id
@@ -871,6 +1087,9 @@ class AlertCorrelator:
         )
 
         incident_state_data = build_incident_state(incident_id, alert_group)
+        pending_token: Optional[str] = None
+        if idem_key and claim_token:
+            pending_token = f"pending_workflow:{incident_id}:{uuid.uuid4().hex}"
         if not self._persist_correlation_keys(
             incident_id,
             alert_group,
@@ -880,10 +1099,35 @@ class AlertCorrelator:
             claim_token=claim_token,
             incident_state_data=incident_state_data,
             recurrence_update=recurrence_update,
+            idem_value=pending_token,
+            idem_ttl=claim_ttl if pending_token else None,
         ):
             return self._existing_incident_from_idem(idem_key)
 
-        # Drive state machine transitions: NEW -> GROUPING -> TRIAGE
+        if pending_token and active_claim is not None:
+            active_claim[0] = pending_token
+
+        return await self._complete_new_incident_workflow(
+            incident_id=incident_id,
+            alert_group=alert_group,
+            first_alert=first_alert,
+            severity=severity,
+            ingest_meta=ingest_meta,
+            idem_key=idem_key,
+            claim_token=pending_token or claim_token,
+        )
+
+    async def _complete_new_incident_workflow(
+        self,
+        incident_id: str,
+        alert_group: AlertGroup,
+        first_alert: Alert,
+        severity: Severity,
+        ingest_meta: Optional[Dict[str, Any]],
+        idem_key: Optional[str],
+        claim_token: Optional[str],
+    ) -> Optional[str]:
+        """Drive NEW -> GROUPING -> TRIAGE transitions, audit/notify once, and finalize idempotency."""
         machine = load_machine(incident_id, self.redis)
         alert_received_meta: Dict[str, Any] = {"alert_group": alert_group.model_dump(mode="json")}
         if ingest_meta:
@@ -903,29 +1147,59 @@ class AlertCorrelator:
             )
 
         if ingest_meta:
-            from shared.audit.tracker import record_interaction_async
-            await record_interaction_async(
-                self.redis,
-                direction="inbound",
-                category="alert_incident_created",
-                actor=ingest_meta.get("ingested_by") or "webhook",
-                entity_type=ingest_meta.get("ingested_entity_type") or "webhook",
-                key_id=ingest_meta.get("ingested_key_id"),
-                target=f"incident:{incident_id}",
-                action="create_incident",
-                external=True,
+            should_record_interaction = True
+            try:
+                should_record_interaction = bool(
+                    self.redis.set(
+                        f"incident:{incident_id}:interaction_recorded",
+                        "1",
+                        nx=True,
+                        ex=self.config.fingerprint_ttl_seconds,
+                    )
+                )
+            except TypeError:
+                pass
+            if should_record_interaction:
+                from shared.audit.tracker import record_interaction_async
+                await record_interaction_async(
+                    self.redis,
+                    direction="inbound",
+                    category="alert_incident_created",
+                    actor=ingest_meta.get("ingested_by") or "webhook",
+                    entity_type=ingest_meta.get("ingested_entity_type") or "webhook",
+                    key_id=ingest_meta.get("ingested_key_id"),
+                    target=f"incident:{incident_id}",
+                    action="create_incident",
+                    external=True,
+                    incident_id=incident_id,
+                    details={"service": first_alert.service, "severity": severity.value},
+                )
+
+        should_notify = True
+        try:
+            should_notify = bool(
+                self.redis.set(
+                    f"incident:{incident_id}:notified",
+                    "1",
+                    nx=True,
+                    ex=self.config.fingerprint_ttl_seconds,
+                )
+            )
+        except TypeError:
+            pass
+        if should_notify:
+            inc_record = get_incident(self.redis, incident_id)
+            from services.api_server.notifications import dispatch_notification_background
+            dispatch_notification_background(
+                event="incident_created",
                 incident_id=incident_id,
-                details={"service": first_alert.service, "severity": severity.value},
+                data={"incident": inc_record or {}},
             )
 
-        inc_record = get_incident(self.redis, incident_id)
-        from services.api_server.notifications import dispatch_notification_background
-        dispatch_notification_background(
-            event="incident_created",
-            incident_id=incident_id,
-            data={"incident": inc_record or {}},
-        )
+        if idem_key and not self._finalize_idempotency(idem_key, incident_id, claim_token=claim_token):
+            return self._existing_incident_from_idem(idem_key)
 
+        fingerprint = first_alert.fingerprint or self._compute_fingerprint(first_alert)
         logger.info(
             f"Created incident {incident_id} for alert {fingerprint} ({first_alert.service}), state: {machine.state}"
         )
