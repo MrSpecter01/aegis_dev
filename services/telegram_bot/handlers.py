@@ -607,6 +607,51 @@ async def approval_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             )
         return
 
+    if action_type == "close":
+        api_url, headers = _get_api_client(context)
+        close_payload = {
+            "reason": "No action needed — closed via Telegram",
+            "actor": actor,
+            "channel": "telegram",
+            **tg_fields,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(
+                    f"{api_url}/v1/incidents/{incident_id}/close",
+                    json=close_payload,
+                    headers=headers,
+                )
+                if resp.status_code == 200:
+                    resolved_actor = _extract_resolved_actor(resp, actor)
+                    await query.answer("Incident closed!")
+                    if query.message:
+                        current_text = query.message.text or ""
+                        updated_text = f"{current_text}\n\n✅ *Closed by {resolved_actor}*"
+                        try:
+                            await query.edit_message_text(
+                                text=updated_text,
+                                parse_mode="Markdown",
+                                reply_markup=None,
+                            )
+                        except Exception as exc:
+                            if "can't parse entities" in str(exc).lower():
+                                try:
+                                    await query.edit_message_text(
+                                        text=updated_text,
+                                        parse_mode=None,
+                                        reply_markup=None,
+                                    )
+                                except Exception:
+                                    pass
+                else:
+                    detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type") == "application/json" else resp.text
+                    await query.answer(f"Error ({resp.status_code}): {detail}", show_alert=True)
+        except Exception as exc:
+            logger.error("Exception handling close callback: %s", exc)
+            await query.answer(f"Connection error: {exc}", show_alert=True)
+        return
+
     decision = "approved" if action_type == "approve" else "denied"
 
     api_url, headers = _get_api_client(context)

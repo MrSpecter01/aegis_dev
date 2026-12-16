@@ -254,6 +254,60 @@ class TelegramNotifier:
             self.action_texts[action_id] = text
         return msg
 
+    async def send_no_action_needed(
+        self,
+        incident: Dict[str, Any],
+        proposal: Dict[str, Any],
+        chat_id: Optional[str] = None,
+    ) -> Optional[Any]:
+        """Send informational summary when Phase 2 determines no remediation action is needed."""
+        target_chat = self._resolve_chat_id(chat_id)
+        if not self.bot or not target_chat:
+            logger.warning("Bot or chat_id unconfigured; skipping send_no_action_needed.")
+            return None
+
+        incident_id = incident.get("incident_id", proposal.get("incident_id", "Unknown"))
+        service = incident.get("affected_service") or incident.get("service") or proposal.get("affected_service", "Unknown")
+        severity = incident.get("severity", "P2").upper()
+        sev_emoji = "🚨" if severity == "P1" else ("⚠️" if severity == "P2" else "ℹ️")
+
+        service_line = f"• *Service:* `{service}`\n" if service and service != "Unknown" else ""
+        severity_line = f"• *Severity:* {sev_emoji} *{severity}*\n" if severity else ""
+
+        confidence = float(proposal.get("confidence", 0.0) or 0.0)
+        risk = proposal.get("risk_assessment", "Zero risk; no corrective action proposed.")
+        raw_rationale = proposal.get("rationale", "")
+        rationale = str(raw_rationale or "").split("\n\n[Runbook Reference]")[0].split("[Runbook Ref:")[0].strip()
+        rationale_line = f"• *Rationale:* {_clean_md(rationale)}\n" if rationale else ""
+
+        text = (
+            f"ℹ️ *NO ACTION REQUIRED*\n\n"
+            f"• *Incident:* `{incident_id}`\n"
+            f"{service_line}"
+            f"{severity_line}"
+            f"{rationale_line}"
+            f"• *Confidence Score:* `{confidence:.2f}`\n"
+            f"• *Risk Assessment:* {_clean_md(risk)}\n\n"
+            f"No approval is required and no escalation timer is armed. You may steer re-investigation or close this incident."
+        )
+
+        cb_steer = f"steer:{incident_id}:none"
+        cb_close = f"close:{incident_id}:none"
+        assert len(cb_steer.encode("utf-8")) <= 64, f"callback_data too long: {cb_steer}"
+        assert len(cb_close.encode("utf-8")) <= 64, f"callback_data too long: {cb_close}"
+
+        keyboard = [
+            [
+                InlineKeyboardButton("🔄 Steer Plan", callback_data=cb_steer),
+                InlineKeyboardButton("✅ Close Incident", callback_data=cb_close),
+            ],
+        ]
+        return await self._send_safe_message(
+            target_chat,
+            text,
+            reply_markup=InlineKeyboardMarkup(keyboard),
+        )
+
     async def send_denial_notification(
         self,
         incident: Dict[str, Any],
@@ -384,6 +438,10 @@ class TelegramNotifier:
         elif event == "approval_request":
             action = data.get("action", {})
             res = await self.send_approval_request(incident, action)
+            return res is not None
+        elif event == "no_action_needed":
+            proposal = data.get("proposal", {})
+            res = await self.send_no_action_needed(incident, proposal)
             return res is not None
         elif event == "denial_notification":
             action_id = data.get("action_id", "")

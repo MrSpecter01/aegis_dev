@@ -1,7 +1,10 @@
+import base64
+import hashlib
 import logging
 import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple, Union
 import httpx
 import yaml
@@ -53,6 +56,17 @@ def _resolve_tls_verify(
         ca_file = kubeconfig_cluster.get("certificate-authority")
         if ca_file:
             return str(ca_file)
+        ca_data = kubeconfig_cluster.get("certificate-authority-data")
+        if isinstance(ca_data, str) and ca_data.strip():
+            try:
+                ca_bytes = base64.b64decode(ca_data.strip(), validate=True)
+                ca_hash = hashlib.sha256(ca_bytes).hexdigest()[:16]
+                ca_path = Path(tempfile.gettempdir()) / f"aegis-k8s-ca-{ca_hash}.pem"
+                if not ca_path.exists() or ca_path.read_bytes() != ca_bytes:
+                    ca_path.write_bytes(ca_bytes)
+                return str(ca_path)
+            except Exception as exc:
+                logger.warning("Failed to decode kubeconfig certificate-authority-data: %s", exc)
 
     if in_cluster:
         ca_path = Path("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")

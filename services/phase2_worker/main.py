@@ -6,17 +6,20 @@ dispatches approved executions, monitors convergence, and drives state machine t
 """
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import logging
 import os
 import signal
 import sys
 from typing import Any, Dict, List, Optional
+import uuid
 
 import httpx
 import redis
 
 from services.api_server.incident_store import get_incident
+from services.api_server.notifications import dispatch_notification
 from services.phase2_worker.graph import create_remediation_graph, Phase2GraphState
 from services.phase2_worker.runbook_index import load_runbooks_index
 from shared.audit.tracker import (
@@ -25,6 +28,9 @@ from shared.audit.tracker import (
     set_audit_redis_client,
 )
 from shared.config.loader import get_config
+from shared.ledger.writer import append_ledger_entry_async
+from shared.models.enums import IncidentState
+from shared.models.ledger import LedgerEntry
 from shared.sag.halt import check_global_halt
 from shared.streams import reclaim_stale_messages
 from shared.versioning import RUNBOOKS_META_KEY, read_meta
@@ -342,6 +348,34 @@ class Phase2WorkerService:
                         "pre_approved": final_state.get("pre_approved", False),
                         "runbook_citations": (proposal or {}).get("runbook_citations", []),
                     },
+                )
+
+            elif outcome == "no_action_needed":
+                # Informational finding only: stay in REMEDIATION without arming AWAITING_APPROVAL timer
+                prop = proposal or {}
+                if self.redis:
+                    await append_ledger_entry_async(
+                        self.redis,
+                        incident_id,
+                        LedgerEntry(
+                            entry_id=f"entry-{uuid.uuid4().hex[:8]}",
+                            incident_id=incident_id,
+                            timestamp=datetime.now(timezone.utc),
+                            state=IncidentState.REMEDIATION,
+                            event_type="no_action_needed",
+                            source="phase2_worker",
+                            details={
+                                "rationale": prop.get("rationale", ""),
+                                "confidence": prop.get("confidence", 0.0),
+                                "risk_assessment": prop.get("risk_assessment", ""),
+                            },
+                        ),
+                    )
+                await dispatch_notification(
+                    event="no_action_needed",
+                    incident_id=incident_id,
+                    data={"incident": incident_data, "proposal": prop},
+                    config=getattr(self.config, "system", self.config),
                 )
 
             elif outcome == "signals_converged":

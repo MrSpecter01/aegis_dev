@@ -470,11 +470,40 @@ def verify():
             with httpx.Client(timeout=3.0) as client:
                 resp = client.get(health_url)
                 latency = (time.perf_counter() - t0) * 1000
-                if resp.status_code == 200:
-                    table.add_row(f"MCP: {name}", "Tool Server", srv.server_url, "[green]PASS[/green]", f"{latency:.1f}ms (tool count: {len(srv.tools)})")
-                else:
+                if resp.status_code != 200:
                     overall_pass = False
                     table.add_row(f"MCP: {name}", "Tool Server", srv.server_url, "[red]FAIL[/red]", f"HTTP {resp.status_code}")
+                    continue
+
+                probe_headers = {
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                }
+                mcp_token = (os.getenv("AEGIS_MCP_AUTH_TOKEN") or "").strip()
+                if mcp_token:
+                    probe_headers["Authorization"] = f"Bearer {mcp_token}"
+
+                auth_resp = client.post(srv.server_url, headers=probe_headers, json={})
+                if auth_resp.status_code == 503:
+                    overall_pass = False
+                    table.add_row(
+                        f"MCP: {name}",
+                        "Tool Server",
+                        srv.server_url,
+                        "[red]FAIL[/red]",
+                        "MCP auth misconfigured (HTTP 503): set AEGIS_MCP_AUTH_TOKEN",
+                    )
+                elif auth_resp.status_code in (401, 403):
+                    overall_pass = False
+                    table.add_row(
+                        f"MCP: {name}",
+                        "Tool Server",
+                        srv.server_url,
+                        "[red]FAIL[/red]",
+                        f"MCP auth rejected (HTTP {auth_resp.status_code})",
+                    )
+                else:
+                    table.add_row(f"MCP: {name}", "Tool Server", srv.server_url, "[green]PASS[/green]", f"{latency:.1f}ms (tool count: {len(srv.tools)})")
         except Exception as e:
             overall_pass = False
             table.add_row(f"MCP: {name}", "Tool Server", srv.server_url, "[red]FAIL[/red]", str(e)[:60])

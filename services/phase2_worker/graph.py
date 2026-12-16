@@ -48,7 +48,7 @@ class Phase2GraphState(TypedDict, total=False):
     approval_status: Optional[str]  # "approved", "denied", "steer"
     execution_results: List[Dict[str, Any]]
     convergence_result: Optional[Dict[str, Any]]
-    outcome: Optional[str]  # "action_proposed", "low_confidence", "signals_converged", "signals_not_converged", "escalated", "denied", "execution_failed", "pre_exec_replan"
+    outcome: Optional[str]  # "action_proposed", "no_action_needed", "low_confidence", "signals_converged", "signals_not_converged", "escalated", "denied", "execution_failed", "pre_exec_replan"
     signals_at_timeout: Optional[Dict[str, Any]]
     retry_count: int
     error: Optional[str]
@@ -1076,7 +1076,7 @@ def create_remediation_graph(
         proposal = state.get("action_proposal", {})
         actions = proposal.get("actions", [])
         if not actions:
-            return {"pre_approved": False, "action_id": None, "approval_status": None, "outcome": "action_proposed"}
+            return {"pre_approved": False, "action_id": None, "approval_status": None, "outcome": "no_action_needed"}
 
         # Check if all actions are pre_approved in sag_policies
         all_pre_approved = True
@@ -1592,6 +1592,8 @@ def create_remediation_graph(
 
     # Edge after propose_action
     def route_after_propose(state: Phase2GraphState) -> str:
+        if state.get("outcome") == "no_action_needed":
+            return END
         if state.get("pre_approved", False):
             return "execute_action"
         return "request_approval"

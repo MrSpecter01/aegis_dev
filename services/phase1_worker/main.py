@@ -212,17 +212,12 @@ class Phase1WorkerService:
                     )
                     if self.redis:
                         self.redis.set(f"incident:{incident_id}:context", fast_merged.model_dump_json())
-                    await self._post_transition(incident_id, "triage_complete")
-                    await self._post_transition(
-                        incident_id,
-                        "merge_complete",
-                        metadata={"primary_hypothesis": summary_hyp, "merged_confidence": 0.9, "corroboration_score": 0.0},
-                    )
                     await self._post_transition(
                         incident_id,
                         "escalate",
                         metadata={
                             "reason": "chronic_recurrence_threshold_exceeded",
+                            "primary_hypothesis": summary_hyp,
                             "recurrence_count": rec_count,
                             "recent_recurrences": prior_recs,
                         },
