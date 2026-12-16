@@ -143,7 +143,7 @@ async def test_send_denial_notification_edits_tracked_message(notifier, mock_bot
 
     assert edit_kwargs["chat_id"] == "test-chat-123"
     assert edit_kwargs["message_id"] == 777
-    assert "Denied via Dashboard by oncall_eng" in edit_kwargs["text"]
+    assert r"Denied via Dashboard by oncall\_eng" in edit_kwargs["text"]
     assert edit_kwargs["reply_markup"] is None  # Buttons removed
 
 

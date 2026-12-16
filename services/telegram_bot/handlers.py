@@ -1,11 +1,63 @@
 import functools
 import logging
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from telegram import Update
 from telegram.ext import ContextTypes
+from telegram.helpers import escape_markdown
+from services.telegram_bot.notifier import TELEGRAM_MAX_MESSAGE_LEN, _truncate_telegram_message
 
 logger = logging.getLogger("aegis.telegram_bot.handlers")
+
+
+def _chunk_text(text: str, max_len: int = TELEGRAM_MAX_MESSAGE_LEN) -> List[str]:
+    """Split oversized text into ordered chunks <= max_len characters, preferring line/word boundaries."""
+    remaining = str(text or "")
+    if not remaining:
+        return [""]
+    chunks: List[str] = []
+    while len(remaining) > max_len:
+        window = remaining[:max_len]
+        split_at = window.rfind("\n")
+        if split_at <= 0:
+            split_at = window.rfind(" ")
+        if split_at <= 0:
+            split_at = max_len
+        chunks.append(remaining[:split_at].rstrip())
+        remaining = remaining[split_at:].lstrip()
+    if remaining:
+        chunks.append(remaining)
+    return chunks
+
+
+async def _edit_callback_message(query: Any, status_markdown: str) -> None:
+    """Edit a callback message safely by escaping rendered text and capping length."""
+    if not query.message:
+        return
+    current_text = escape_markdown(query.message.text or "", version=1)
+    updated_text = _truncate_telegram_message(f"{current_text}\n\n{status_markdown}")
+    try:
+        await query.edit_message_text(
+            text=updated_text,
+            parse_mode="Markdown",
+            reply_markup=None,
+        )
+    except Exception as exc:
+        if "can't parse entities" in str(exc).lower():
+            try:
+                plain_text = _truncate_telegram_message(
+                    f"{query.message.text or ''}\n\n{status_markdown.replace('*', '')}"
+                )
+                await query.edit_message_text(
+                    text=plain_text,
+                    parse_mode=None,
+                    reply_markup=None,
+                )
+                return
+            except Exception as fallback_exc:
+                logger.warning("Plain-text fallback edit failed: %s", fallback_exc)
+                return
+        logger.warning("Failed to edit approval message: %s", exc)
 
 
 def authorized_only(func):
@@ -585,12 +637,28 @@ async def close_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 @authorized_only
 async def approval_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle inline button presses for action approval/denial/steering."""
+    """Handle inline button presses for action approval/denial/steering/full-content lookup."""
     query = update.callback_query
     if not query or not query.data:
         return
 
-    parts = query.data.split(":", 2)
+    data = query.data
+    if data.startswith("full:"):
+        content_id = data.split(":", 1)[1].strip()
+        notifier = context.bot_data.get("notifier")
+        full_text = notifier.get_full_content(content_id) if notifier else None
+        if not full_text:
+            await query.answer("Full content expired or unavailable.", show_alert=True)
+            return
+        await query.answer("Sending full details...")
+        for chunk in _chunk_text(full_text):
+            if query.message:
+                await query.message.reply_text(chunk, parse_mode=None)
+            elif update.effective_chat:
+                await context.bot.send_message(chat_id=update.effective_chat.id, text=chunk, parse_mode=None)
+        return
+
+    parts = data.split(":", 2)
     if len(parts) != 3:
         await query.answer("Invalid callback data", show_alert=True)
         return
@@ -625,25 +693,10 @@ async def approval_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 if resp.status_code == 200:
                     resolved_actor = _extract_resolved_actor(resp, actor)
                     await query.answer("Incident closed!")
-                    if query.message:
-                        current_text = query.message.text or ""
-                        updated_text = f"{current_text}\n\n✅ *Closed by {resolved_actor}*"
-                        try:
-                            await query.edit_message_text(
-                                text=updated_text,
-                                parse_mode="Markdown",
-                                reply_markup=None,
-                            )
-                        except Exception as exc:
-                            if "can't parse entities" in str(exc).lower():
-                                try:
-                                    await query.edit_message_text(
-                                        text=updated_text,
-                                        parse_mode=None,
-                                        reply_markup=None,
-                                    )
-                                except Exception:
-                                    pass
+                    await _edit_callback_message(
+                        query,
+                        f"✅ *Closed by {escape_markdown(resolved_actor, version=1)}*",
+                    )
                 else:
                     detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type") == "application/json" else resp.text
                     await query.answer(f"Error ({resp.status_code}): {detail}", show_alert=True)
@@ -680,30 +733,10 @@ async def approval_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 await query.answer(f"Action {decision.capitalize()}!")
 
                 # Edit message to show decision and remove buttons (prevents double-tap)
-                if query.message:
-                    current_text = query.message.text or ""
-                    updated_text = (
-                        f"{current_text}\n\n"
-                        f"{icon} *{outcome_label}*\n"
-                        f"State machine advancing..."
-                    )
-                    try:
-                        await query.edit_message_text(
-                            text=updated_text,
-                            parse_mode="Markdown",
-                            reply_markup=None,
-                        )
-                    except Exception as exc:
-                        if "can't parse entities" in str(exc).lower():
-                            try:
-                                await query.edit_message_text(
-                                    text=updated_text,
-                                    parse_mode=None,
-                                    reply_markup=None,
-                                )
-                            except Exception:
-                                pass
-                        logger.warning("Failed to edit approval message: %s", exc, exc_info=True)
+                await _edit_callback_message(
+                    query,
+                    f"{icon} *{escape_markdown(outcome_label, version=1)}*\nState machine advancing...",
+                )
             elif resp.status_code == 409:
                 # Same-decision double tap or already decided
                 await query.answer("Already decided", show_alert=True)

@@ -201,7 +201,7 @@ async def test_approval_callback_approve_success(mock_context):
     query.answer.assert_called_once_with("Action Approved!")
     query.edit_message_text.assert_called_once()
     edited_text = query.edit_message_text.call_args[1]["text"]
-    assert "Approved by oncall_bob" in edited_text
+    assert r"Approved by oncall\_bob" in edited_text
     assert query.edit_message_text.call_args[1]["reply_markup"] is None
 
 
@@ -231,7 +231,7 @@ async def test_approval_callback_deny_success(mock_context):
     query.answer.assert_called_once_with("Action Denied!")
     query.edit_message_text.assert_called_once()
     edited_text = query.edit_message_text.call_args[1]["text"]
-    assert "Denied by oncall_bob" in edited_text
+    assert r"Denied by oncall\_bob" in edited_text
 
 
 @pytest.mark.asyncio

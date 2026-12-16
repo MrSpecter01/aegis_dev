@@ -120,6 +120,8 @@ def create_app(
 
     bot_instance = bot_override or (telegram_app.bot if telegram_app else None)
     notifier = notifier_override or TelegramNotifier(bot=bot_instance, default_chat_id=chat_id)
+    if telegram_app is not None:
+        telegram_app.bot_data["notifier"] = notifier
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):

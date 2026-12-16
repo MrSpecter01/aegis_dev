@@ -1,6 +1,7 @@
 """Telegram notification formatter and dispatcher for Aegis incident events."""
 
 import logging
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -9,11 +10,54 @@ from telegram.helpers import escape_markdown
 logger = logging.getLogger("aegis.telegram_bot.notifier")
 
 
+TELEGRAM_MAX_MESSAGE_LEN = 4000
+TELEGRAM_RATIONALE_MAX_LEN = 300
+TELEGRAM_TRUNCATED_MSG_MARKER = "\n\n… [truncated — tap 'Read Full Details' below]"
+
+
 def _clean_md(text: Any) -> str:
     """Escape markdown v1 special characters in untrusted variable text."""
     if not text:
         return ""
     return escape_markdown(str(text), version=1)
+
+
+def _truncate_text(text: str, max_len: int, suffix: str = "…") -> str:
+    """Trim text to at most max_len characters, preferring a word boundary."""
+    cleaned = str(text or "").strip()
+    if len(cleaned) <= max_len:
+        return cleaned
+    budget = max(1, max_len - len(suffix))
+    clipped = cleaned[:budget]
+    if " " in clipped:
+        word_cut = clipped.rsplit(" ", 1)[0].rstrip()
+        if word_cut:
+            clipped = word_cut
+    return f"{clipped.rstrip()}{suffix}"
+
+
+def _truncate_telegram_message(
+    text: str,
+    max_len: int = TELEGRAM_MAX_MESSAGE_LEN,
+    marker: str = "\n… [truncated]",
+) -> str:
+    """Cap outgoing Telegram message length safely under the 4096-character API limit."""
+    raw = str(text or "")
+    if len(raw) <= max_len:
+        return raw
+    budget = max(1, max_len - len(marker))
+    return f"{raw[:budget].rstrip()}{marker}"
+
+
+def _format_rationale_line(raw_rationale: Any) -> Tuple[str, Optional[str]]:
+    """Extract, trim, and Markdown-escape an operator-facing rationale bullet, returning full text if truncated."""
+    stripped = str(raw_rationale or "").split("\n\n[Runbook Reference]")[0].split("[Runbook Ref:")[0].strip()
+    if not stripped:
+        return "", None
+    if len(stripped) <= TELEGRAM_RATIONALE_MAX_LEN:
+        return f"• *Rationale:* {_clean_md(stripped)}\n", None
+    trimmed = _truncate_text(stripped, TELEGRAM_RATIONALE_MAX_LEN, suffix="… (truncated)")
+    return f"• *Rationale:* {_clean_md(trimmed)}\n", stripped
 
 
 class TelegramNotifier:
@@ -26,28 +70,78 @@ class TelegramNotifier:
         self.tracked_actions: Dict[str, Tuple[str, int]] = {}
         # Cached approval text to allow appending decisions on edit
         self.action_texts: Dict[str, str] = {}
+        # Bounded store of untruncated content for on-demand "Read Full Details" callbacks
+        self._full_content_store: Dict[str, str] = {}
+        self._full_content_limit: int = 200
+
+    def store_full_content(self, content: str) -> str:
+        """Persist full message/rationale text in a bounded dict and return an 8-char lookup ID."""
+        if len(self._full_content_store) >= self._full_content_limit:
+            oldest_key = next(iter(self._full_content_store))
+            self._full_content_store.pop(oldest_key, None)
+        content_id = uuid.uuid4().hex[:8]
+        self._full_content_store[content_id] = content
+        return content_id
+
+    def get_full_content(self, content_id: str) -> Optional[str]:
+        """Look up previously stored untruncated content by ID."""
+        return self._full_content_store.get(content_id)
 
     def _resolve_chat_id(self, chat_id: Optional[str]) -> str:
         return chat_id or self.default_chat_id
 
-    async def _send_safe_message(self, chat_id: str, text: str, **kwargs) -> Optional[Any]:
-        """Send message with Markdown parse_mode, falling back to plain text if Telegram entity parsing fails."""
+    async def _send_safe_message(
+        self,
+        chat_id: str,
+        text: str,
+        *,
+        full_content: Optional[str] = None,
+        full_button_label: str = "📄 Read Full Details",
+        **kwargs,
+    ) -> Optional[Any]:
+        """Send message with Markdown parse_mode, capping length and attaching on-demand full details when truncated."""
         if not self.bot or not chat_id:
             return None
+        msg_truncated = len(str(text or "")) > TELEGRAM_MAX_MESSAGE_LEN
+        safe_text = (
+            _truncate_telegram_message(text, marker=TELEGRAM_TRUNCATED_MSG_MARKER)
+            if msg_truncated
+            else str(text or "")
+        )
+        stored_full: Optional[str] = None
+        if msg_truncated and full_content and full_content not in text:
+            stored_full = f"{text}\n\n[Full Rationale]\n{full_content}"
+        elif msg_truncated:
+            stored_full = text
+        elif full_content:
+            stored_full = full_content
+
+        send_kwargs = dict(kwargs)
+        if stored_full is not None:
+            cid = self.store_full_content(stored_full)
+            btn_label = "📄 Read Full Details" if msg_truncated else full_button_label
+            full_btn = [InlineKeyboardButton(btn_label, callback_data=f"full:{cid}")]
+            existing_markup = send_kwargs.get("reply_markup")
+            if isinstance(existing_markup, InlineKeyboardMarkup):
+                rows = [list(row) for row in existing_markup.inline_keyboard] + [full_btn]
+                send_kwargs["reply_markup"] = InlineKeyboardMarkup(rows)
+            else:
+                send_kwargs["reply_markup"] = InlineKeyboardMarkup([full_btn])
+
         try:
             return await self.bot.send_message(
                 chat_id=chat_id,
-                text=text,
+                text=safe_text,
                 parse_mode="Markdown",
-                **kwargs,
+                **send_kwargs,
             )
         except Exception as exc:
             if "can't parse entities" in str(exc).lower():
                 logger.warning("Markdown parse failed in notifier (%s); sending plain text fallback", exc)
-                clean_kwargs = {k: v for k, v in kwargs.items() if k != "parse_mode"}
+                clean_kwargs = {k: v for k, v in send_kwargs.items() if k != "parse_mode"}
                 return await self.bot.send_message(
                     chat_id=chat_id,
-                    text=text,
+                    text=safe_text,
                     parse_mode=None,
                     **clean_kwargs,
                 )
@@ -171,8 +265,7 @@ class TelegramNotifier:
         raw_rationale = proposal.get("rationale") or (
             actions_list[0].get("rationale") if actions_list and isinstance(actions_list[0], dict) else ""
         )
-        rationale = str(raw_rationale or "").split("\n\n[Runbook Reference]")[0].split("[Runbook Ref:")[0].strip()
-        rationale_line = f"• *Rationale:* {_clean_md(rationale)}\n" if rationale else ""
+        rationale_line, full_rationale = _format_rationale_line(raw_rationale)
 
         citations = (
             proposal.get("runbook_citations")
@@ -247,6 +340,8 @@ class TelegramNotifier:
         msg = await self._send_safe_message(
             target_chat,
             text,
+            full_content=full_rationale,
+            full_button_label="📄 Read Full Rationale",
             reply_markup=reply_markup,
         )
         if msg and hasattr(msg, "message_id"):
@@ -277,8 +372,7 @@ class TelegramNotifier:
         confidence = float(proposal.get("confidence", 0.0) or 0.0)
         risk = proposal.get("risk_assessment", "Zero risk; no corrective action proposed.")
         raw_rationale = proposal.get("rationale", "")
-        rationale = str(raw_rationale or "").split("\n\n[Runbook Reference]")[0].split("[Runbook Ref:")[0].strip()
-        rationale_line = f"• *Rationale:* {_clean_md(rationale)}\n" if rationale else ""
+        rationale_line, full_rationale = _format_rationale_line(raw_rationale)
 
         text = (
             f"ℹ️ *NO ACTION REQUIRED*\n\n"
@@ -305,6 +399,8 @@ class TelegramNotifier:
         return await self._send_safe_message(
             target_chat,
             text,
+            full_content=full_rationale,
+            full_button_label="📄 Read Full Rationale",
             reply_markup=InlineKeyboardMarkup(keyboard),
         )
 
@@ -329,9 +425,9 @@ class TelegramNotifier:
         if action_id in self.tracked_actions:
             chat, msg_id = self.tracked_actions[action_id]
             base_text = self.action_texts.get(action_id, f"🛡️ *ACTION APPROVAL: {incident_id}*")
-            updated_text = (
+            updated_text = _truncate_telegram_message(
                 f"{base_text}\n\n"
-                f"❌ *Denied via {channel.capitalize()} by {denied_by}*\n"
+                f"❌ *Denied via {channel.capitalize()} by {_clean_md(denied_by)}*\n"
                 f"Action permanently blocked. Incident transitioned to `ESCALATED`."
             )
             try:

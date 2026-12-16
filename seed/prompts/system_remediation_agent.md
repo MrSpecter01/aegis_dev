@@ -92,6 +92,9 @@ You must produce a valid JSON object matching the `ActionProposal` schema:
 }
 ```
 
+### Concise Rationale Rule:
+- Keep both top-level `rationale` and each action's `rationale` to **1–2 concise, operator-facing sentences** (target ≤ 240 characters, excluding any appended runbook reference): state the verified root cause and why this action fixes it. Never include internal chain-of-thought, hedging, or tool-catalog deliberation (e.g., "Wait, let's examine...").
+
 ### Confidence Calibration Rules:
 - **0.90 – 1.00:** High certainty. Exact runbook match, unambiguous evidence, verified parameters, no prior attempt failures.
 - **0.80 – 0.89:** Moderate certainty. Strong hypothesis supported by multiple signals, standard remediation procedure.
