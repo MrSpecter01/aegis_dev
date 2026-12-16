@@ -338,6 +338,7 @@ class S3ObjectLockArchiver:
                 f"Invalid S3 object_lock_mode '{self.object_lock_mode}'; expected COMPLIANCE or GOVERNANCE"
             )
         self.kms_key_id = str(opts.get("kms_key_id") or "").strip() or None
+        self.verify_bucket_on_export = bool(opts.get("verify_bucket_on_export", False))
         self._s3_client = s3_client
 
     def _get_client(self) -> Any:
@@ -375,6 +376,42 @@ class S3ObjectLockArchiver:
                 return True
         return False
 
+    @staticmethod
+    def _is_precondition_failed(exc: Exception) -> bool:
+        if isinstance(exc, FileExistsError):
+            return True
+        resp = getattr(exc, "response", None)
+        if isinstance(resp, dict):
+            code = str(resp.get("Error", {}).get("Code") or "")
+            status = resp.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in ("PreconditionFailed", "412", "ConditionalRequestConflict", "409") or status in (412, 409):
+                return True
+        return False
+
+    def verify_bucket_configuration(self) -> Dict[str, Any]:
+        """Verify that the target S3 bucket has Object Lock and Versioning enabled."""
+        client = self._get_client()
+        lock_resp = client.get_object_lock_configuration(Bucket=self.bucket)
+        lock_cfg = lock_resp.get("ObjectLockConfiguration") if isinstance(lock_resp, dict) else None
+        lock_enabled = (lock_cfg or {}).get("ObjectLockEnabled") if isinstance(lock_cfg, dict) else None
+        if lock_enabled != "Enabled":
+            raise RuntimeError(
+                f"S3 bucket '{self.bucket}' does not have Object Lock enabled (ObjectLockEnabled={lock_enabled!r})"
+            )
+
+        ver_resp = client.get_bucket_versioning(Bucket=self.bucket)
+        ver_status = ver_resp.get("Status") if isinstance(ver_resp, dict) else None
+        if ver_status != "Enabled":
+            raise RuntimeError(
+                f"S3 bucket '{self.bucket}' does not have Versioning enabled (Status={ver_status!r})"
+            )
+
+        return {
+            "bucket": self.bucket,
+            "object_lock_enabled": True,
+            "versioning_status": ver_status,
+        }
+
     def _put_locked_object(
         self,
         client: Any,
@@ -382,6 +419,7 @@ class S3ObjectLockArchiver:
         text: str,
         content_type: str,
         retain_until: datetime,
+        if_none_match: bool = True,
     ) -> None:
         body = text.encode("utf-8")
         checksum_sha256 = base64.b64encode(hashlib.sha256(body).digest()).decode("ascii")
@@ -394,6 +432,8 @@ class S3ObjectLockArchiver:
             "ObjectLockRetainUntilDate": retain_until,
             "ChecksumSHA256": checksum_sha256,
         }
+        if if_none_match:
+            put_kwargs["IfNoneMatch"] = "*"
         if self.kms_key_id:
             put_kwargs["ServerSideEncryption"] = "aws:kms"
             put_kwargs["SSEKMSKeyId"] = self.kms_key_id
@@ -425,6 +465,8 @@ class S3ObjectLockArchiver:
             )
 
         client = self._get_client()
+        if self.verify_bucket_on_export:
+            self.verify_bucket_configuration()
         manifest_key = self._object_key(safe_id, "manifest.json")
         manifest_exists = False
         try:
@@ -453,36 +495,48 @@ class S3ObjectLockArchiver:
         retain_until_dt = datetime.fromisoformat(manifest["retain_until"])
 
         ledger_payload = [e.model_dump(mode="json") for e in entries]
-        self._put_locked_object(
-            client,
-            self._object_key(safe_id, "ledger_full.json"),
-            json.dumps(ledger_payload, indent=2),
-            "application/json",
-            retain_until_dt,
-        )
-        if report is not None:
+        try:
             self._put_locked_object(
                 client,
-                self._object_key(safe_id, "report.md"),
-                _render_report_markdown(report),
-                "text/markdown; charset=utf-8",
-                retain_until_dt,
-            )
-        if topology_snapshot is not None:
-            self._put_locked_object(
-                client,
-                self._object_key(safe_id, "topology_snapshot.json"),
-                json.dumps(topology_snapshot, indent=2, default=str),
+                self._object_key(safe_id, "ledger_full.json"),
+                json.dumps(ledger_payload, indent=2),
                 "application/json",
                 retain_until_dt,
             )
-        self._put_locked_object(
-            client,
-            manifest_key,
-            json.dumps(manifest, indent=2),
-            "application/json",
-            retain_until_dt,
-        )
+            if report is not None:
+                self._put_locked_object(
+                    client,
+                    self._object_key(safe_id, "report.md"),
+                    _render_report_markdown(report),
+                    "text/markdown; charset=utf-8",
+                    retain_until_dt,
+                )
+            if topology_snapshot is not None:
+                self._put_locked_object(
+                    client,
+                    self._object_key(safe_id, "topology_snapshot.json"),
+                    json.dumps(topology_snapshot, indent=2, default=str),
+                    "application/json",
+                    retain_until_dt,
+                )
+            self._put_locked_object(
+                client,
+                manifest_key,
+                json.dumps(manifest, indent=2),
+                "application/json",
+                retain_until_dt,
+            )
+        except Exception as exc:
+            if self._is_precondition_failed(exc):
+                ok, errs = self.verify(safe_id)
+                if ok:
+                    raise FileExistsError(
+                        f"Verified S3 WORM archive already exists for incident '{safe_id}' at s3://{self.bucket}/{manifest_key}"
+                    ) from exc
+                raise RuntimeError(
+                    f"Concurrent or partial S3 archive write detected for '{safe_id}': {errs}"
+                ) from exc
+            raise
 
         incident_prefix = f"{self.prefix}/{safe_id}" if self.prefix else safe_id
         return {

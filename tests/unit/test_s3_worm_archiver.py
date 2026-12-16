@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import threading
 from typing import Any, Dict, List
 
 import pytest
@@ -27,27 +28,57 @@ class _FakeBody:
         return self._data
 
 
+class _FakePreconditionError(Exception):
+    def __init__(self, key: str) -> None:
+        super().__init__(f"PreconditionFailed: {key}")
+        self.response = {
+            "Error": {"Code": "PreconditionFailed", "Message": "At least one pre-condition failed"},
+            "ResponseMetadata": {"HTTPStatusCode": 412},
+        }
+
+
 class _FakeS3Client:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        object_lock_enabled: str = "Enabled",
+        versioning_status: str = "Enabled",
+    ) -> None:
+        self._lock = threading.Lock()
         self.objects: Dict[tuple[str, str], Dict[str, Any]] = {}
+        self.versions: Dict[tuple[str, str], int] = {}
         self.put_calls: List[Dict[str, Any]] = []
+        self.object_lock_enabled = object_lock_enabled
+        self.versioning_status = versioning_status
 
     def put_object(self, **kwargs: Any) -> Dict[str, Any]:
         bucket = kwargs["Bucket"]
         key = kwargs["Key"]
-        self.put_calls.append(dict(kwargs))
-        self.objects[(bucket, key)] = dict(kwargs)
-        return {"ETag": '"fake-etag"'}
+        with self._lock:
+            if kwargs.get("IfNoneMatch") == "*" and (bucket, key) in self.objects:
+                raise _FakePreconditionError(key)
+            self.put_calls.append(dict(kwargs))
+            self.objects[(bucket, key)] = dict(kwargs)
+            self.versions[(bucket, key)] = self.versions.get((bucket, key), 0) + 1
+            return {"ETag": '"fake-etag"'}
 
     def head_object(self, Bucket: str, Key: str) -> Dict[str, Any]:
-        if (Bucket, Key) not in self.objects:
-            raise FileNotFoundError(f"NoSuchKey: {Bucket}/{Key}")
-        return {"ContentLength": len(self.objects[(Bucket, Key)]["Body"])}
+        with self._lock:
+            if (Bucket, Key) not in self.objects:
+                raise FileNotFoundError(f"NoSuchKey: {Bucket}/{Key}")
+            return {"ContentLength": len(self.objects[(Bucket, Key)]["Body"])}
 
     def get_object(self, Bucket: str, Key: str) -> Dict[str, Any]:
-        if (Bucket, Key) not in self.objects:
-            raise FileNotFoundError(f"NoSuchKey: {Bucket}/{Key}")
-        return {"Body": _FakeBody(self.objects[(Bucket, Key)]["Body"])}
+        with self._lock:
+            if (Bucket, Key) not in self.objects:
+                raise FileNotFoundError(f"NoSuchKey: {Bucket}/{Key}")
+            return {"Body": _FakeBody(self.objects[(Bucket, Key)]["Body"])}
+
+    def get_object_lock_configuration(self, Bucket: str) -> Dict[str, Any]:
+        return {"ObjectLockConfiguration": {"ObjectLockEnabled": self.object_lock_enabled}}
+
+    def get_bucket_versioning(self, Bucket: str) -> Dict[str, Any]:
+        return {"Status": self.versioning_status}
 
 
 def _make_entry(incident_id: str, idx: int, prev_hash: str = GENESIS_HASH) -> LedgerEntry:
@@ -158,6 +189,7 @@ def test_s3_worm_export_and_verify_with_object_lock_and_hmac(monkeypatch):
     ]
     for call in fake_s3.put_calls:
         assert call["ObjectLockMode"] == "GOVERNANCE"
+        assert call["IfNoneMatch"] == "*"
         assert isinstance(call["ObjectLockRetainUntilDate"], datetime)
         assert call["ChecksumSHA256"]
         assert call["ServerSideEncryption"] == "aws:kms"
@@ -230,3 +262,105 @@ def test_s3_worm_env_vars_populate_backend_options(tmp_path: Path, monkeypatch):
         "object_lock_mode": "GOVERNANCE",
         "kms_key_id": "alias/aegis-worm",
     }
+
+
+def test_s3_worm_concurrent_exports_prevent_multiple_versions(monkeypatch):
+    monkeypatch.delenv("AEGIS_ENV", raising=False)
+    fake_s3 = _FakeS3Client()
+    barrier = threading.Barrier(2)
+    orig_head = fake_s3.head_object
+
+    def _racy_head(Bucket: str, Key: str):
+        try:
+            return orig_head(Bucket=Bucket, Key=Key)
+        except FileNotFoundError:
+            # Synchronize two concurrent exporters right after both observe no manifest
+            barrier.wait(timeout=5)
+            raise
+
+    fake_s3.head_object = _racy_head  # type: ignore[method-assign]
+
+    cfg = LedgerArchiveConfig(
+        enabled=True,
+        backend="s3",
+        signing_key="race-key",
+        backend_options={"bucket": "aegis-worm-bucket"},
+    )
+    archiver_a = S3ObjectLockArchiver(cfg, s3_client=fake_s3)
+    archiver_b = S3ObjectLockArchiver(cfg, s3_client=fake_s3)
+
+    inc_id = "inc-s3-race"
+    e1 = _make_entry(inc_id, 1)
+
+    outcomes: List[str] = []
+
+    def _run(arch: S3ObjectLockArchiver) -> None:
+        try:
+            arch.export(inc_id, [e1])
+            outcomes.append("created")
+        except FileExistsError:
+            outcomes.append("exists")
+
+    t1 = threading.Thread(target=_run, args=(archiver_a,))
+    t2 = threading.Thread(target=_run, args=(archiver_b,))
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+
+    assert sorted(outcomes) == ["created", "exists"]
+    assert fake_s3.versions[("aegis-worm-bucket", f"aegis-ledger-archive/{inc_id}/ledger_full.json")] == 1
+    assert fake_s3.versions[("aegis-worm-bucket", f"aegis-ledger-archive/{inc_id}/manifest.json")] == 1
+    ok, errors = archiver_a.verify(inc_id)
+    assert ok is True and errors == []
+
+
+def test_s3_worm_concurrent_partial_conflict_raises_runtime_error(monkeypatch):
+    monkeypatch.delenv("AEGIS_ENV", raising=False)
+    fake_s3 = _FakeS3Client()
+    inc_id = "inc-s3-partial-race"
+    ledger_key = f"aegis-ledger-archive/{inc_id}/ledger_full.json"
+    # Pre-seed ledger_full.json without manifest.json to simulate an in-flight writer
+    fake_s3.put_object(Bucket="aegis-worm-bucket", Key=ledger_key, Body=b"[]")
+
+    cfg = LedgerArchiveConfig(
+        enabled=True,
+        backend="s3",
+        backend_options={"bucket": "aegis-worm-bucket"},
+    )
+    archiver = S3ObjectLockArchiver(cfg, s3_client=fake_s3)
+    e1 = _make_entry(inc_id, 1)
+
+    with pytest.raises(RuntimeError, match="Concurrent or partial S3 archive write detected"):
+        archiver.export(inc_id, [e1])
+
+
+def test_s3_worm_verify_bucket_configuration_checks_object_lock_and_versioning(monkeypatch):
+    monkeypatch.delenv("AEGIS_ENV", raising=False)
+    good_s3 = _FakeS3Client(object_lock_enabled="Enabled", versioning_status="Enabled")
+    cfg = LedgerArchiveConfig(
+        enabled=True,
+        backend="s3",
+        backend_options={"bucket": "aegis-worm-bucket", "verify_bucket_on_export": True},
+    )
+    good_archiver = S3ObjectLockArchiver(cfg, s3_client=good_s3)
+    info = good_archiver.verify_bucket_configuration()
+    assert info == {
+        "bucket": "aegis-worm-bucket",
+        "object_lock_enabled": True,
+        "versioning_status": "Enabled",
+    }
+    res = good_archiver.export("inc-s3-cfg-ok", [_make_entry("inc-s3-cfg-ok", 1)])
+    assert res["backend"] == "s3"
+
+    no_lock_s3 = _FakeS3Client(object_lock_enabled="Disabled", versioning_status="Enabled")
+    with pytest.raises(RuntimeError, match="Object Lock enabled"):
+        S3ObjectLockArchiver(cfg, s3_client=no_lock_s3).export(
+            "inc-s3-no-lock", [_make_entry("inc-s3-no-lock", 1)]
+        )
+
+    no_ver_s3 = _FakeS3Client(object_lock_enabled="Enabled", versioning_status="Suspended")
+    with pytest.raises(RuntimeError, match="Versioning enabled"):
+        S3ObjectLockArchiver(cfg, s3_client=no_ver_s3).export(
+            "inc-s3-no-ver", [_make_entry("inc-s3-no-ver", 1)]
+        )
