@@ -359,11 +359,20 @@ export interface IAMKeyRecord {
   revoked_at?: string | null;
 }
 
+export interface IAMRoleRecord {
+  name: string;
+  display_name: string;
+  description: string;
+  scopes: string[];
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface IAMUserRecord {
   id: string;
   username: string;
   display_name: string;
-  role: 'admin' | 'operator' | 'viewer';
+  role: string;
   enabled: boolean;
   telegram_user_id?: string | null;
   extra_scopes: string[];
@@ -386,6 +395,7 @@ export interface IAMUsersResponse {
 export interface IAMScopesResponse {
   scopes: string[];
   role_defaults: Record<string, string[]>;
+  custom_roles?: IAMRoleRecord[];
 }
 
 

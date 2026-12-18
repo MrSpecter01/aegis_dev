@@ -11,6 +11,16 @@ logger = logging.getLogger("aegis.db")
 
 _SCHEMA_STATEMENTS = [
     """
+    CREATE TABLE IF NOT EXISTS iam_roles (
+        name TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        scopes_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS iam_users (
         id TEXT PRIMARY KEY,
         username TEXT UNIQUE NOT NULL,

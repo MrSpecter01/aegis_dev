@@ -6,14 +6,16 @@ from shared.config.schemas import MCPServerConfig
 from tests.helpers import FakeLLM
 
 
-def test_build_llm_ollama():
+def test_build_llm_ollama(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "ci-dummy-google-key")
     agents_cfg = load_agents_config()
     infra_cfg = agents_cfg.agents["infrastructure_investigator"]
     llm = build_llm(infra_cfg)
     assert llm is not None
 
 
-def test_build_llm_by_agent_id():
+def test_build_llm_by_agent_id(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "ci-dummy-google-key")
     llm = build_llm("infrastructure_investigator")
     assert llm is not None
 
@@ -58,7 +60,8 @@ def test_build_mcp_client():
     assert client.server_url == "http://localhost:9001/mcp"
 
 
-def test_mcp_client_auth_headers():
+def test_mcp_client_auth_headers(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("AEGIS_MCP_AUTH_TOKEN", raising=False)
     client_no_auth = MCPClient("http://localhost:9001/mcp")
     assert client_no_auth._get_headers() is None
 

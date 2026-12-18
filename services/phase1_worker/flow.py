@@ -161,7 +161,8 @@ class Phase1Flow(Flow):
         # Write MergedFinding to incident:{id}:context in Redis unless incident was dropped/closed
         if self.redis_client is not None:
             try:
-                is_terminal = bool(self.redis_client.get(f"incident:{self.incident_id}:dropped"))
+                raw_dropped = self.redis_client.get(f"incident:{self.incident_id}:dropped")
+                is_terminal = isinstance(raw_dropped, (bytes, bytearray, str, int, bool)) and bool(raw_dropped)
                 if not is_terminal:
                     raw_state = self.redis_client.get(f"incident:{self.incident_id}:state")
                     if raw_state:

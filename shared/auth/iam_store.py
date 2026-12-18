@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -87,13 +88,24 @@ class TempGrant(BaseModel):
     reason: str = ""
 
 
+class IAMRoleRecord(BaseModel):
+    """Custom reusable role definition stored in DurableDB."""
+
+    name: str
+    display_name: str = ""
+    description: str = ""
+    scopes: List[str] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
+
+
 class IAMUserRecord(BaseModel):
     """Runtime user stored in DurableDB with base role, permanent overrides, and TTL grants."""
 
     id: str
     username: str
     display_name: str = ""
-    role: Literal["admin", "operator", "viewer"] = "viewer"
+    role: str = "viewer"
     enabled: bool = True
     telegram_user_id: Optional[str] = None
     extra_scopes: List[str] = Field(default_factory=list)
@@ -120,6 +132,7 @@ def compute_effective_scopes(
     revoked_scopes: Optional[List[str]] = None,
     temp_grants: Optional[List[TempGrant]] = None,
     now: Optional[datetime] = None,
+    role_scopes: Optional[List[str]] = None,
 ) -> List[str]:
     """Compute effective scopes from base role + extra + unexpired TTL grants minus revoked."""
     ref_now = (now or _utc_now()).astimezone(timezone.utc)
@@ -133,7 +146,11 @@ def compute_effective_scopes(
         except Exception:
             continue
 
-    base = list(ROLE_DEFAULT_SCOPES.get(role, ROLE_DEFAULT_SCOPES["viewer"]))
+    base = list(
+        role_scopes
+        if role_scopes is not None
+        else ROLE_DEFAULT_SCOPES.get(role, ROLE_DEFAULT_SCOPES["viewer"])
+    )
     if role == "admin" or "*" in base or "*" in extras or "*" in active_temps:
         if "*" not in revoked:
             return ["*"]
@@ -159,8 +176,11 @@ def prune_expired_grants(
     return kept
 
 
+_ROLE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{1,39}$")
+
+
 class IAMStore:
-    """Manages runtime users, SHA-256 hashed API keys, and JIT scope grants in DurableDB."""
+    """Manages runtime users, custom roles, SHA-256 hashed API keys, and JIT scope grants in DurableDB."""
 
     def __init__(self, db: DurableDB) -> None:
         if db is None:
@@ -176,6 +196,143 @@ class IAMStore:
             return [str(s) for s in loaded if s] if isinstance(loaded, list) else []
         except Exception:
             return []
+
+    @classmethod
+    def _normalize_custom_role_name(cls, name: str) -> str:
+        clean = (name or "").strip().lower()
+        if not _ROLE_NAME_RE.match(clean):
+            raise ValueError(
+                "Custom role name must be 2-40 characters, start with a-z, and contain only a-z, 0-9, '-', or '_'"
+            )
+        if clean in VALID_ROLES or clean == "all":
+            raise ValueError(f"Role name '{clean}' is reserved")
+        return clean
+
+    def _row_to_role(self, row: Dict[str, Any]) -> IAMRoleRecord:
+        return IAMRoleRecord(
+            name=str(row["name"]),
+            display_name=str(row.get("display_name") or row["name"]),
+            description=str(row.get("description") or ""),
+            scopes=self._parse_json_list(row.get("scopes_json")),
+            created_at=str(row["created_at"]),
+            updated_at=str(row["updated_at"]),
+        )
+
+    def list_roles(self) -> List[IAMRoleRecord]:
+        rows = self.db.fetchall("SELECT * FROM iam_roles ORDER BY name ASC")
+        return [self._row_to_role(r) for r in rows]
+
+    def get_role(self, name: str) -> Optional[IAMRoleRecord]:
+        clean = (name or "").strip().lower()
+        if not clean:
+            return None
+        row = self.db.fetchone("SELECT * FROM iam_roles WHERE name = ?", (clean,))
+        return self._row_to_role(row) if row is not None else None
+
+    def create_role(
+        self,
+        name: str,
+        scopes: List[str],
+        display_name: str = "",
+        description: str = "",
+    ) -> IAMRoleRecord:
+        clean_name = self._normalize_custom_role_name(name)
+        if self.get_role(clean_name) is not None:
+            raise ValueError(f"Custom role '{clean_name}' already exists")
+        clean_scopes = sorted(set(str(s).strip() for s in (scopes or []) if str(s).strip()))
+        disp = (display_name or "").strip() or clean_name
+        desc = (description or "").strip()
+        now_iso = _to_iso(_utc_now())
+        self.db.execute(
+            """
+            INSERT INTO iam_roles (name, display_name, description, scopes_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (clean_name, disp, desc, json.dumps(clean_scopes), now_iso, now_iso),
+        )
+        return IAMRoleRecord(
+            name=clean_name,
+            display_name=disp,
+            description=desc,
+            scopes=clean_scopes,
+            created_at=now_iso,
+            updated_at=now_iso,
+        )
+
+    def update_role(
+        self,
+        name: str,
+        scopes: Optional[List[str]] = None,
+        display_name: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Optional[IAMRoleRecord]:
+        clean = (name or "").strip().lower()
+        if clean in VALID_ROLES:
+            raise ValueError(f"Built-in role '{clean}' cannot be modified")
+        existing = self.get_role(clean)
+        if existing is None:
+            return None
+        if scopes is not None:
+            existing.scopes = sorted(set(str(s).strip() for s in scopes if str(s).strip()))
+        if display_name is not None:
+            existing.display_name = display_name.strip() or existing.name
+        if description is not None:
+            existing.description = description.strip()
+        existing.updated_at = _to_iso(_utc_now())
+        self.db.execute(
+            """
+            UPDATE iam_roles
+               SET display_name = ?,
+                   description = ?,
+                   scopes_json = ?,
+                   updated_at = ?
+             WHERE name = ?
+            """,
+            (
+                existing.display_name,
+                existing.description,
+                json.dumps(existing.scopes),
+                existing.updated_at,
+                existing.name,
+            ),
+        )
+        return existing
+
+    def delete_role(self, name: str) -> bool:
+        clean = (name or "").strip().lower()
+        if clean in VALID_ROLES:
+            raise ValueError(f"Built-in role '{clean}' cannot be deleted")
+        existing = self.get_role(clean)
+        if existing is None:
+            return False
+        assigned = self.db.fetchone(
+            "SELECT COUNT(*) AS cnt FROM iam_users WHERE LOWER(role) = LOWER(?)",
+            (clean,),
+        )
+        count = int(assigned.get("cnt", 0)) if assigned else 0
+        if count > 0:
+            raise ValueError(
+                f"Cannot delete custom role '{clean}' while {count} user(s) are assigned to it"
+            )
+        self.db.execute("DELETE FROM iam_roles WHERE name = ?", (clean,))
+        return True
+
+    def resolve_role_scopes(self, role: str) -> List[str]:
+        clean = (role or "").strip().lower()
+        if clean in ROLE_DEFAULT_SCOPES:
+            return list(ROLE_DEFAULT_SCOPES[clean])
+        custom = self.get_role(clean)
+        if custom is not None:
+            return list(custom.scopes)
+        return list(ROLE_DEFAULT_SCOPES["viewer"])
+
+    def _validate_role_exists(self, role: str) -> str:
+        clean = (role or "").strip().lower()
+        if clean in VALID_ROLES:
+            return clean
+        if self.get_role(clean) is not None:
+            return clean
+        raise ValueError(f"Unknown role '{role}'; expected one of {VALID_ROLES} or a created custom role")
 
     def _load_grants_for_user(self, user_id: str, now: Optional[datetime] = None) -> List[TempGrant]:
         rows = self.db.fetchall(
@@ -243,7 +400,7 @@ class IAMStore:
     def create_user(
         self,
         username: str,
-        role: Literal["admin", "operator", "viewer"] = "viewer",
+        role: str = "viewer",
         display_name: str = "",
         enabled: bool = True,
         telegram_user_id: Optional[str] = None,
@@ -253,8 +410,7 @@ class IAMStore:
         clean_username = username.strip()
         if not clean_username:
             raise ValueError("Username must not be empty")
-        if role not in VALID_ROLES:
-            raise ValueError(f"Invalid role '{role}'; expected one of {VALID_ROLES}")
+        role = self._validate_role_exists(role)
 
         existing = self.db.fetchone(
             "SELECT id FROM iam_users WHERE LOWER(username) = LOWER(?)",
@@ -315,7 +471,7 @@ class IAMStore:
         self,
         user_id: str,
         display_name: Optional[str] = None,
-        role: Optional[Literal["admin", "operator", "viewer"]] = None,
+        role: Optional[str] = None,
         enabled: Optional[bool] = None,
         telegram_user_id: Optional[str] = None,
         clear_telegram_user_id: bool = False,
@@ -329,9 +485,7 @@ class IAMStore:
         if display_name is not None:
             user.display_name = display_name.strip() or user.username
         if role is not None:
-            if role not in VALID_ROLES:
-                raise ValueError(f"Invalid role '{role}'; expected one of {VALID_ROLES}")
-            user.role = role
+            user.role = self._validate_role_exists(role)
         if enabled is not None:
             user.enabled = bool(enabled)
         if clear_telegram_user_id:
@@ -514,6 +668,33 @@ class IAMStore:
             revoked_at=row.get("revoked_at") or None,
         )
 
+    def _user_to_principal(
+        self,
+        user: IAMUserRecord,
+        key_id: str,
+        now: Optional[datetime] = None,
+    ):
+        from shared.auth.registry import AuthPrincipal
+
+        scopes = compute_effective_scopes(
+            role=user.role,
+            extra_scopes=user.extra_scopes,
+            revoked_scopes=user.revoked_scopes,
+            temp_grants=user.temp_grants,
+            now=now,
+            role_scopes=self.resolve_role_scopes(user.role),
+        )
+        return AuthPrincipal(
+            id=user.id,
+            username=user.username,
+            display_name=user.display_name or user.username,
+            entity_type="operator",
+            role=user.role,
+            scopes=scopes,
+            key_id=key_id,
+            telegram_user_id=user.telegram_user_id,
+        )
+
     def authenticate_key(self, raw_key: str, now: Optional[datetime] = None):
         """Authenticate a plaintext API key against DurableDB; returns AuthPrincipal or None."""
         cleaned = (raw_key or "").strip()
@@ -530,26 +711,7 @@ class IAMStore:
         user = self.get_user(str(key_row["user_id"]), now=now)
         if user is None or not user.enabled:
             return None
-
-        from shared.auth.registry import AuthPrincipal
-
-        scopes = compute_effective_scopes(
-            role=user.role,
-            extra_scopes=user.extra_scopes,
-            revoked_scopes=user.revoked_scopes,
-            temp_grants=user.temp_grants,
-            now=now,
-        )
-        return AuthPrincipal(
-            id=user.id,
-            username=user.username,
-            display_name=user.display_name or user.username,
-            entity_type="operator",
-            role=user.role,
-            scopes=scopes,
-            key_id=str(key_row["key_id"]),
-            telegram_user_id=user.telegram_user_id,
-        )
+        return self._user_to_principal(user, key_id=str(key_row["key_id"]), now=now)
 
     def find_user_by_telegram_id(self, telegram_user_id: str, now: Optional[datetime] = None):
         tid = str(telegram_user_id or "").strip()
@@ -562,22 +724,4 @@ class IAMStore:
         if row is None:
             return None
         user = self._row_to_user(row, now=now)
-        from shared.auth.registry import AuthPrincipal
-
-        scopes = compute_effective_scopes(
-            role=user.role,
-            extra_scopes=user.extra_scopes,
-            revoked_scopes=user.revoked_scopes,
-            temp_grants=user.temp_grants,
-            now=now,
-        )
-        return AuthPrincipal(
-            id=user.id,
-            username=user.username,
-            display_name=user.display_name or user.username,
-            entity_type="operator",
-            role=user.role,
-            scopes=scopes,
-            key_id="telegram",
-            telegram_user_id=user.telegram_user_id,
-        )
+        return self._user_to_principal(user, key_id="telegram", now=now)

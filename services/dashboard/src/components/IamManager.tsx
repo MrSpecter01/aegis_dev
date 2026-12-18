@@ -2,20 +2,26 @@ import React, { useEffect, useState } from 'react';
 import {
   addIamTempGrant,
   createIamKey,
+  createIamRole,
   createIamUser,
+  deleteIamRole,
   deleteIamUser,
+  getIamRoles,
   getIamScopes,
   getIamUsers,
   revokeIamKey,
   revokeIamTempGrant,
+  updateIamRole,
   updateIamUser,
 } from '../api/client';
-import { IAMScopesResponse, IAMUserRecord } from '../types';
+import { IAMRoleRecord, IAMScopesResponse, IAMUserRecord } from '../types';
 import { Key, RefreshCw, Shield, XCircle } from './Icons';
+import { RolePicker } from './RolePicker';
 
 export const IamManager: React.FC = () => {
   const [users, setUsers] = useState<IAMUserRecord[]>([]);
   const [staticUsers, setStaticUsers] = useState<IAMUserRecord[]>([]);
+  const [customRoles, setCustomRoles] = useState<IAMRoleRecord[]>([]);
   const [scopesInfo, setScopesInfo] = useState<IAMScopesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -25,9 +31,18 @@ export const IamManager: React.FC = () => {
   // Create user form
   const [newUsername, setNewUsername] = useState('');
   const [newDisplayName, setNewDisplayName] = useState('');
-  const [newRole, setNewRole] = useState<'viewer' | 'operator' | 'admin'>('viewer');
+  const [newRole, setNewRole] = useState<string>('viewer');
   const [newTelegramId, setNewTelegramId] = useState('');
   const [newIssueKey, setNewIssueKey] = useState(true);
+
+  // Custom role builder modal state
+  const [roleModalOpen, setRoleModalOpen] = useState(false);
+  const [editingRoleName, setEditingRoleName] = useState<string | null>(null);
+  const [roleNameInput, setRoleNameInput] = useState('');
+  const [roleDisplayInput, setRoleDisplayInput] = useState('');
+  const [roleDescInput, setRoleDescInput] = useState('');
+  const [roleScopesInput, setRoleScopesInput] = useState<string[]>([]);
+  const [roleAssignTarget, setRoleAssignTarget] = useState<string | null>(null);
 
   // Per-user temporary TTL grant inputs
   const [grantScopeMap, setGrantScopeMap] = useState<Record<string, string>>({});
@@ -43,14 +58,96 @@ export const IamManager: React.FC = () => {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [scopesRes, usersRes] = await Promise.all([getIamScopes(), getIamUsers()]);
+      const [scopesRes, usersRes, rolesRes] = await Promise.all([
+        getIamScopes(),
+        getIamUsers(),
+        getIamRoles(),
+      ]);
       setScopesInfo(scopesRes);
       setUsers(usersRes.users || []);
       setStaticUsers(usersRes.static_users || []);
+      setCustomRoles(rolesRes.roles || scopesRes.custom_roles || []);
     } catch (err: any) {
       showNotice(err.message || 'Failed to load IAM state', true);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const openCreateRoleModal = (assignTarget: string | null = null) => {
+    setEditingRoleName(null);
+    setRoleNameInput('');
+    setRoleDisplayInput('');
+    setRoleDescInput('');
+    setRoleScopesInput([]);
+    setRoleAssignTarget(assignTarget);
+    setRoleModalOpen(true);
+  };
+
+  const openEditRoleModal = (role: IAMRoleRecord) => {
+    setEditingRoleName(role.name);
+    setRoleNameInput(role.name);
+    setRoleDisplayInput(role.display_name || role.name);
+    setRoleDescInput(role.description || '');
+    setRoleScopesInput([...(role.scopes || [])]);
+    setRoleAssignTarget(null);
+    setRoleModalOpen(true);
+  };
+
+  const handleToggleRoleScope = (scope: string) => {
+    setRoleScopesInput((prev) =>
+      prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope]
+    );
+  };
+
+  const handleSaveCustomRole = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusyId('role-modal');
+    try {
+      if (editingRoleName) {
+        const res = await updateIamRole(editingRoleName, {
+          display_name: roleDisplayInput.trim() || editingRoleName,
+          description: roleDescInput.trim(),
+          scopes: roleScopesInput,
+        });
+        showNotice(`Updated custom role '${res.role.name}'.`);
+      } else {
+        const res = await createIamRole({
+          name: roleNameInput.trim().toLowerCase(),
+          display_name: roleDisplayInput.trim() || roleNameInput.trim(),
+          description: roleDescInput.trim(),
+          scopes: roleScopesInput,
+        });
+        const createdName = res.role.name;
+        if (roleAssignTarget === 'create-user') {
+          setNewRole(createdName);
+        } else if (roleAssignTarget) {
+          await updateIamUser(roleAssignTarget, { role: createdName });
+        }
+        showNotice(`Created custom role '${createdName}'.`);
+      }
+      setRoleModalOpen(false);
+      await loadData();
+    } catch (err: any) {
+      showNotice(err.message || 'Failed to save custom role', true);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteCustomRole = async (roleName: string) => {
+    setBusyId(`role-${roleName}`);
+    try {
+      await deleteIamRole(roleName);
+      if (newRole === roleName) {
+        setNewRole('viewer');
+      }
+      showNotice(`Deleted custom role '${roleName}'.`);
+      await loadData();
+    } catch (err: any) {
+      showNotice(err.message || 'Failed to delete custom role', true);
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -103,7 +200,7 @@ export const IamManager: React.FC = () => {
     }
   };
 
-  const handleRoleChange = async (user: IAMUserRecord, role: 'admin' | 'operator' | 'viewer') => {
+  const handleRoleChange = async (user: IAMUserRecord, role: string) => {
     setBusyId(user.id);
     try {
       await updateIamUser(user.id, { role });
@@ -337,15 +434,13 @@ export const IamManager: React.FC = () => {
             </div>
             <div>
               <label style={{ display: 'block', fontSize: '0.72rem', color: '#94a3b8', marginBottom: '4px' }}>Base Role</label>
-              <select
+              <RolePicker
                 value={newRole}
-                onChange={(e) => setNewRole(e.target.value as 'viewer' | 'operator' | 'admin')}
-                style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', backgroundColor: 'rgba(15, 23, 42, 0.8)', border: '1px solid var(--border-medium)', color: '#fff', fontSize: '0.8rem' }}
-              >
-                <option value="viewer">Viewer</option>
-                <option value="operator">Operator</option>
-                <option value="admin">Admin</option>
-              </select>
+                customRoles={customRoles}
+                onChange={(role) => setNewRole(role)}
+                onRequestCreateCustomRole={() => openCreateRoleModal('create-user')}
+                disabled={busyId === 'create'}
+              />
             </div>
             <div>
               <label style={{ display: 'block', fontSize: '0.72rem', color: '#94a3b8', marginBottom: '4px' }}>Telegram User ID (optional)</label>
@@ -380,7 +475,11 @@ export const IamManager: React.FC = () => {
           ) : (
             users.map((user) => {
               const isExpanded = expandedUserId === user.id;
-              const defaultScopes = new Set(scopesInfo?.role_defaults?.[user.role] || []);
+              const roleDefaults =
+                scopesInfo?.role_defaults?.[user.role] ||
+                customRoles.find((r) => r.name === user.role)?.scopes ||
+                [];
+              const defaultScopes = new Set(roleDefaults);
               return (
                 <div key={user.id} className="glass-card" style={{ padding: '16px', borderRadius: '10px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
@@ -396,16 +495,14 @@ export const IamManager: React.FC = () => {
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <select
+                      <RolePicker
+                        compact
                         value={user.role}
-                        onChange={(e) => handleRoleChange(user, e.target.value as 'admin' | 'operator' | 'viewer')}
+                        customRoles={customRoles}
+                        onChange={(role) => handleRoleChange(user, role)}
+                        onRequestCreateCustomRole={() => openCreateRoleModal(user.id)}
                         disabled={busyId === user.id}
-                        style={{ padding: '4px 8px', borderRadius: '6px', backgroundColor: 'rgba(15, 23, 42, 0.8)', border: '1px solid var(--border-medium)', color: '#fff', fontSize: '0.76rem' }}
-                      >
-                        <option value="viewer">viewer</option>
-                        <option value="operator">operator</option>
-                        <option value="admin">admin</option>
-                      </select>
+                      />
                       <button
                         type="button"
                         onClick={() => handleCreateKey(user)}
@@ -626,6 +723,83 @@ export const IamManager: React.FC = () => {
           )}
         </div>
 
+        {/* Custom Roles Registry */}
+        <div style={{ marginBottom: '24px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+            <h3 style={{ fontSize: '0.92rem', fontWeight: 700, color: '#f8fafc' }}>
+              Custom Roles ({customRoles.length})
+            </h3>
+            <button
+              type="button"
+              onClick={() => openCreateRoleModal(null)}
+              className="btn btn-sm btn-secondary"
+            >
+              + New Custom Role
+            </button>
+          </div>
+          {customRoles.length === 0 ? (
+            <div className="glass-card" style={{ padding: '14px 16px', color: '#94a3b8', fontSize: '0.8rem' }}>
+              No custom roles created yet. Use &ldquo;+ Add Custom Role&rdquo; in any Role dropdown to define reusable permission profiles.
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '10px' }}>
+              {customRoles.map((role) => (
+                <div key={role.name} className="glass-card" style={{ padding: '14px', borderRadius: '10px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <strong className="mono" style={{ fontSize: '0.86rem', color: '#7dd3fc' }}>{role.name}</strong>
+                        {role.display_name && role.display_name !== role.name && (
+                          <span className="badge badge-state">{role.display_name}</span>
+                        )}
+                      </div>
+                      {role.description && (
+                        <p style={{ fontSize: '0.73rem', color: '#94a3b8', marginTop: '4px' }}>{role.description}</p>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button
+                        type="button"
+                        onClick={() => openEditRoleModal(role)}
+                        className="btn btn-sm btn-ghost"
+                        style={{ padding: '2px 8px', fontSize: '0.72rem' }}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCustomRole(role.name)}
+                        className="btn btn-sm btn-danger"
+                        disabled={busyId === `role-${role.name}`}
+                        style={{ padding: '2px 8px', fontSize: '0.72rem' }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '10px' }}>
+                    {(role.scopes || []).map((s) => (
+                      <span
+                        key={s}
+                        className="mono"
+                        style={{
+                          fontSize: '0.67rem',
+                          padding: '2px 6px',
+                          borderRadius: '4px',
+                          backgroundColor: 'rgba(56, 189, 248, 0.12)',
+                          color: '#bae6fd',
+                        }}
+                      >
+                        {s}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* Static Bootstrap Identities */}
         <div>
           <h3 style={{ fontSize: '0.9rem', fontWeight: 700, color: '#94a3b8', marginBottom: '8px' }}>
@@ -646,6 +820,168 @@ export const IamManager: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Custom Role Builder Modal */}
+      {roleModalOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 100,
+            backgroundColor: 'rgba(2, 6, 23, 0.78)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <form
+            onSubmit={handleSaveCustomRole}
+            className="glass-panel"
+            style={{
+              width: '100%',
+              maxWidth: '580px',
+              padding: '22px',
+              borderRadius: '14px',
+              border: '1px solid rgba(56, 189, 248, 0.35)',
+              backgroundColor: '#0b1220',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+              <h3 style={{ fontSize: '1rem', fontWeight: 800, color: '#f8fafc' }}>
+                {editingRoleName ? `Edit Custom Role: ${editingRoleName}` : 'Create Custom Role'}
+              </h3>
+              <button type="button" onClick={() => setRoleModalOpen(false)} className="btn btn-sm btn-ghost">
+                Cancel
+              </button>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '10px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', color: '#94a3b8', marginBottom: '4px' }}>
+                  Role Slug * (a-z, 0-9, -, _)
+                </label>
+                <input
+                  value={roleNameInput}
+                  onChange={(e) => setRoleNameInput(e.target.value)}
+                  disabled={Boolean(editingRoleName)}
+                  placeholder="e.g. triage-analyst"
+                  required
+                  style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', backgroundColor: 'rgba(15, 23, 42, 0.85)', border: '1px solid var(--border-medium)', color: '#fff', fontSize: '0.8rem' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', color: '#94a3b8', marginBottom: '4px' }}>
+                  Display Name
+                </label>
+                <input
+                  value={roleDisplayInput}
+                  onChange={(e) => setRoleDisplayInput(e.target.value)}
+                  placeholder="e.g. Triage Analyst"
+                  style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', backgroundColor: 'rgba(15, 23, 42, 0.85)', border: '1px solid var(--border-medium)', color: '#fff', fontSize: '0.8rem' }}
+                />
+              </div>
+            </div>
+
+            <div style={{ marginBottom: '12px' }}>
+              <label style={{ display: 'block', fontSize: '0.72rem', color: '#94a3b8', marginBottom: '4px' }}>
+                Description
+              </label>
+              <input
+                value={roleDescInput}
+                onChange={(e) => setRoleDescInput(e.target.value)}
+                placeholder="Purpose and permission scope notes..."
+                style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', backgroundColor: 'rgba(15, 23, 42, 0.85)', border: '1px solid var(--border-medium)', color: '#fff', fontSize: '0.8rem' }}
+              />
+            </div>
+
+            <div style={{ marginBottom: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px', flexWrap: 'wrap', gap: '6px' }}>
+                <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#cbd5e1' }}>
+                  Role Scopes ({roleScopesInput.length} selected)
+                </span>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ fontSize: '0.68rem', padding: '2px 7px', color: '#fda4af' }}
+                    onClick={() => setRoleScopesInput([])}
+                  >
+                    Clear All
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ fontSize: '0.68rem', padding: '2px 7px' }}
+                    onClick={() => setRoleScopesInput(['incidents:read', 'system:read', 'topology:read', 'audit:read'])}
+                  >
+                    Preset: Read-Only
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ fontSize: '0.68rem', padding: '2px 7px' }}
+                    onClick={() => setRoleScopesInput(['incidents:read', 'incidents:demo', 'system:read', 'topology:read', 'audit:read'])}
+                  >
+                    Preset: Demo Sandbox
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ fontSize: '0.68rem', padding: '2px 7px' }}
+                    onClick={() => setRoleScopesInput(scopesInfo?.role_defaults?.operator || [])}
+                  >
+                    Preset: Operator Base
+                  </button>
+                </div>
+              </div>
+              <p style={{ fontSize: '0.7rem', color: '#94a3b8', marginBottom: '6px' }}>
+                Default-deny: all scopes start unchecked; explicitly select only required permissions.
+              </p>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: '6px', padding: '10px', borderRadius: '8px', backgroundColor: 'rgba(15, 23, 42, 0.7)' }}>
+                {grantableScopes.map((sc) => {
+                  const checked = roleScopesInput.includes(sc);
+                  return (
+                    <label
+                      key={sc}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        fontSize: '0.74rem',
+                        color: checked ? '#7dd3fc' : '#94a3b8',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleToggleRoleScope(sc)}
+                      />
+                      <span className="mono">{sc}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '14px' }}>
+              <button type="button" onClick={() => setRoleModalOpen(false)} className="btn btn-sm btn-ghost">
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-sm btn-primary" disabled={busyId === 'role-modal'}>
+                {busyId === 'role-modal'
+                  ? 'Saving...'
+                  : editingRoleName
+                    ? 'Save Role Changes'
+                    : roleAssignTarget
+                      ? 'Create & Assign Role'
+                      : 'Create Custom Role'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

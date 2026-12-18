@@ -104,7 +104,7 @@ spec:
     assert ("frontend.otel-demo", "cartservice.otel-demo") in edge_pairs
 
     boutique_chart = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "testbeds", "boutique", "chart", "templates")
+        os.path.join(os.path.dirname(__file__), "..", "..", "charts", "online-boutique", "templates")
     )
     real_nodes, real_edges = parse_helm_dir(boutique_chart, namespace="boutique")
     real_ids = {n.id for n in real_nodes}

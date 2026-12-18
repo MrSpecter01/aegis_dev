@@ -417,3 +417,126 @@ async def test_phase1_merge_skips_context_write_when_closed_or_dropped():
         )
     )
     assert stub_redis.get("incident:inc-20261218-0100:context") is None
+
+
+def test_custom_roles_crud_guards_and_key_auth():
+    db = _build_memory_db()
+    store = IAMStore(db)
+
+    # Reject reserved built-in names and invalid formats
+    with pytest.raises(ValueError, match="reserved"):
+        store.create_role("admin", ["incidents:read"])
+    with pytest.raises(ValueError, match="2-40"):
+        store.create_role("Bad Role!", ["incidents:read"])
+
+    role = store.create_role(
+        name="review-agent",
+        display_name="Review Agent",
+        description="Read incidents + demo rehearsal",
+        scopes=["incidents:read", "incidents:demo", "audit:read"],
+    )
+    assert role.name == "review-agent"
+    assert [r.name for r in store.list_roles()] == ["review-agent"]
+
+    with pytest.raises(ValueError, match="already exists"):
+        store.create_role("review-agent", ["incidents:read"])
+
+    user = store.create_user(
+        username="agent-reviewer-1",
+        role="review-agent",
+        extra_scopes=["topology:read"],
+        revoked_scopes=["audit:read"],
+    )
+    _, raw_key = store.create_key(user.id, label="mcp")
+    assert raw_key is not None
+
+    principal = store.authenticate_key(raw_key)
+    assert principal is not None
+    assert principal.role == "review-agent"
+    assert set(principal.scopes) == {"incidents:read", "incidents:demo", "topology:read"}
+
+    # Deleting an assigned custom role must fail cleanly
+    with pytest.raises(ValueError, match="assigned"):
+        store.delete_role("review-agent")
+
+    # Updating role scopes immediately reflects on key authentication
+    store.update_role("review-agent", scopes=["incidents:read", "system:read"])
+    principal2 = store.authenticate_key(raw_key)
+    assert principal2 is not None
+    assert set(principal2.scopes) == {"incidents:read", "system:read", "topology:read"}
+
+    # Reassign user -> custom role can now be deleted
+    store.update_user(user.id, role="viewer")
+    assert store.delete_role("review-agent") is True
+    assert store.delete_role("review-agent") is False
+    with pytest.raises(ValueError, match="cannot be deleted"):
+        store.delete_role("viewer")
+    with pytest.raises(ValueError, match="cannot be modified"):
+        store.update_role("operator", scopes=["incidents:read"])
+
+
+def test_api_iam_custom_roles_crud_and_scope_enforcement(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        "services.api_server.notifications.dispatch_notification_background",
+        lambda **_kwargs: None,
+    )
+    db = _build_memory_db()
+    stub_redis = _StubRedis()
+    app = _build_test_app(monkeypatch, db, redis_client=stub_redis)
+    client = TestClient(app)
+
+    admin_hdr = {"X-API-Key": "test-admin-secret"}
+    op_hdr = {"X-API-Key": "test-operator-secret"}
+
+    # Non-admin blocked from custom role endpoints
+    assert client.get("/v1/iam/roles", headers=op_hdr).status_code == 403
+    assert client.post("/v1/iam/roles", headers=op_hdr, json={"name": "bot", "scopes": ["incidents:read"]}).status_code == 403
+
+    # Unknown scope rejected cleanly
+    bad_scope = client.post(
+        "/v1/iam/roles",
+        headers=admin_hdr,
+        json={"name": "bad-bot", "scopes": ["nonexistent:scope"]},
+    )
+    assert bad_scope.status_code == 400
+
+    # Create custom role -> create user with it -> verify /v1/auth/me + RBAC enforcement
+    created_role = client.post(
+        "/v1/iam/roles",
+        headers=admin_hdr,
+        json={
+            "name": "sre-bot",
+            "display_name": "SRE Review Bot",
+            "description": "Reads incidents and runs demo sandbox",
+            "scopes": ["incidents:read", "incidents:demo", "system:read"],
+        },
+    )
+    assert created_role.status_code == 200
+    assert created_role.json()["role"]["name"] == "sre-bot"
+
+    scopes_resp = client.get("/v1/iam/scopes", headers=admin_hdr)
+    assert scopes_resp.status_code == 200
+    assert any(r["name"] == "sre-bot" for r in scopes_resp.json()["custom_roles"])
+
+    u_resp = client.post(
+        "/v1/iam/users",
+        headers=admin_hdr,
+        json={"username": "bot-1", "role": "sre-bot", "issue_key": True},
+    )
+    assert u_resp.status_code == 200
+    bot_id = u_resp.json()["user"]["id"]
+    bot_hdr = {"X-API-Key": u_resp.json()["api_key"]}
+
+    me = client.get("/v1/auth/me", headers=bot_hdr)
+    assert me.status_code == 200
+    assert me.json()["role"] == "sre-bot"
+    assert "incidents:demo" in me.json()["scopes"]
+    assert client.post("/v1/system/demo-incident", headers=bot_hdr).status_code == 200
+    assert client.get("/v1/config/providers", headers=bot_hdr).status_code == 403
+
+    # Cannot delete role while assigned (409), succeeds after reassigning
+    assert client.delete("/v1/iam/roles/sre-bot", headers=admin_hdr).status_code == 409
+    assert client.patch("/v1/iam/roles/sre-bot", headers=admin_hdr, json={"scopes": ["incidents:read"]}).status_code == 200
+    assert client.post("/v1/system/demo-incident", headers=bot_hdr).status_code == 403
+    assert client.patch(f"/v1/iam/users/{bot_id}", headers=admin_hdr, json={"role": "viewer"}).status_code == 200
+    assert client.delete("/v1/iam/roles/sre-bot", headers=admin_hdr).status_code == 200

@@ -242,21 +242,19 @@ def list_interactions(
     safe_limit = max(1, min(int(limit or 100), 500))
     target_db = db if db is not None else _audit_db
     if target_db is not None and hasattr(target_db, "fetchall"):
-        clauses: List[str] = []
-        params: List[Any] = []
-        if direction:
-            clauses.append("direction = ?")
-            params.append(direction)
-        if external_only:
-            clauses.append("external = 1")
-        if incident_id:
-            clauses.append("incident_id = ?")
-            params.append(incident_id)
-        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"SELECT * FROM audit_interactions{where_sql} ORDER BY timestamp DESC LIMIT ?"
-        params.append(safe_limit)
+        dir_filter = direction.strip() if direction else None
+        ext_filter = 1 if external_only else 0
+        inc_filter = incident_id.strip() if incident_id else None
+        sql = (
+            "SELECT * FROM audit_interactions"
+            " WHERE (CAST(? AS TEXT) IS NULL OR direction = ?)"
+            " AND (CAST(? AS INTEGER) = 0 OR external = 1)"
+            " AND (CAST(? AS TEXT) IS NULL OR incident_id = ?)"
+            " ORDER BY timestamp DESC LIMIT ?"
+        )
+        params = (dir_filter, dir_filter, ext_filter, inc_filter, inc_filter, safe_limit)
         try:
-            rows = target_db.fetchall(sql, tuple(params))
+            rows = target_db.fetchall(sql, params)
             db_results: List[Dict[str, Any]] = []
             for row in rows:
                 parsed_details: Any = {}

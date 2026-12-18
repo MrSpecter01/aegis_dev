@@ -1,7 +1,7 @@
 """Admin-only Runtime IAM API: users, SHA-256 hashed API keys, permanent & TTL scope grants."""
 
 import asyncio
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -47,6 +47,7 @@ def _serialize_user(user: IAMUserRecord, store: IAMStore) -> Dict[str, Any]:
         extra_scopes=user.extra_scopes,
         revoked_scopes=user.revoked_scopes,
         temp_grants=user.temp_grants,
+        role_scopes=store.resolve_role_scopes(user.role),
     )
     keys = [k.model_dump() for k in store.list_user_keys(user.id)]
     data = user.model_dump()
@@ -83,7 +84,7 @@ async def _audit_iam(
 class CreateUserRequest(BaseModel):
     username: str
     display_name: str = ""
-    role: Literal["admin", "operator", "viewer"] = "viewer"
+    role: str = "viewer"
     enabled: bool = True
     telegram_user_id: Optional[str] = None
     extra_scopes: List[str] = Field(default_factory=list)
@@ -94,12 +95,25 @@ class CreateUserRequest(BaseModel):
 
 class UpdateUserRequest(BaseModel):
     display_name: Optional[str] = None
-    role: Optional[Literal["admin", "operator", "viewer"]] = None
+    role: Optional[str] = None
     enabled: Optional[bool] = None
     telegram_user_id: Optional[str] = None
     clear_telegram_user_id: bool = False
     extra_scopes: Optional[List[str]] = None
     revoked_scopes: Optional[List[str]] = None
+
+
+class CreateRoleRequest(BaseModel):
+    name: str
+    display_name: str = ""
+    description: str = ""
+    scopes: List[str] = Field(default_factory=list)
+
+
+class UpdateRoleRequest(BaseModel):
+    display_name: Optional[str] = None
+    description: Optional[str] = None
+    scopes: Optional[List[str]] = None
 
 
 class CreateTempGrantRequest(BaseModel):
@@ -113,12 +127,108 @@ class CreateKeyRequest(BaseModel):
 
 
 @router.get("/iam/scopes")
-async def get_iam_scopes():
-    """List grantable scopes and default role-to-scope mappings."""
+async def get_iam_scopes(request: Request):
+    """List grantable scopes, default role-to-scope mappings, and custom roles."""
+    custom_roles: List[Dict[str, Any]] = []
+    db = getattr(request.app.state, "db", None)
+    if db is not None:
+        store = IAMStore(db)
+        roles = await asyncio.to_thread(store.list_roles)
+        custom_roles = [r.model_dump() for r in roles]
     return {
         "scopes": ALL_GRANTABLE_SCOPES,
         "role_defaults": ROLE_DEFAULT_SCOPES,
+        "custom_roles": custom_roles,
     }
+
+
+@router.get("/iam/roles")
+async def list_iam_roles(request: Request):
+    """List custom reusable roles stored in DurableDB."""
+    store = _get_store(request)
+    roles = await asyncio.to_thread(store.list_roles)
+    return {
+        "roles": [r.model_dump() for r in roles],
+        "builtin_roles": list(ROLE_DEFAULT_SCOPES.keys()),
+    }
+
+
+@router.post("/iam/roles")
+async def create_iam_role(req: CreateRoleRequest, request: Request):
+    """Create a custom reusable role with explicit permission scopes."""
+    store = _get_store(request)
+    cleaned_scopes = _validate_scopes(req.scopes)
+    try:
+        role = await asyncio.to_thread(
+            store.create_role,
+            name=req.name,
+            scopes=cleaned_scopes,
+            display_name=req.display_name,
+            description=req.description,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        status = 409 if "already exists" in msg.lower() else 400
+        raise HTTPException(status_code=status, detail=msg) from exc
+
+    await _audit_iam(
+        request,
+        action="create_role",
+        target=f"/v1/iam/roles/{role.name}",
+        details={"role": role.name, "scopes": role.scopes},
+    )
+    return {"role": role.model_dump()}
+
+
+@router.patch("/iam/roles/{role_name}")
+async def update_iam_role(role_name: str, req: UpdateRoleRequest, request: Request):
+    """Update display metadata or permission scopes of an existing custom role."""
+    store = _get_store(request)
+    cleaned_scopes = _validate_scopes(req.scopes) if req.scopes is not None else None
+    try:
+        updated = await asyncio.to_thread(
+            store.update_role,
+            name=role_name,
+            scopes=cleaned_scopes,
+            display_name=req.display_name,
+            description=req.description,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Custom role '{role_name}' not found")
+
+    await _audit_iam(
+        request,
+        action="update_role",
+        target=f"/v1/iam/roles/{updated.name}",
+        details={"role": updated.name, "scopes": updated.scopes},
+    )
+    return {"role": updated.model_dump()}
+
+
+@router.delete("/iam/roles/{role_name}")
+async def delete_iam_role(role_name: str, request: Request):
+    """Delete an unassigned custom role."""
+    store = _get_store(request)
+    try:
+        deleted = await asyncio.to_thread(store.delete_role, role_name)
+    except ValueError as exc:
+        msg = str(exc)
+        status = 409 if "assigned" in msg.lower() else 400
+        raise HTTPException(status_code=status, detail=msg) from exc
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Custom role '{role_name}' not found")
+
+    await _audit_iam(
+        request,
+        action="delete_role",
+        target=f"/v1/iam/roles/{role_name}",
+        details={"role": role_name},
+    )
+    return {"status": "deleted", "role": role_name}
 
 
 @router.get("/iam/users")

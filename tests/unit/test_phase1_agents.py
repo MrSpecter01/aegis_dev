@@ -62,14 +62,16 @@ async def test_base_investigator_execute_crew_no_llm_raises():
         await investigator._execute_crew({})
 
 
-def test_base_investigator_auto_wire_llm_and_mcp():
+def test_base_investigator_auto_wire_llm_and_mcp(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "ci-dummy-google-key")
     investigator = InfrastructureInvestigator()
     assert investigator.llm is not None
     assert "prometheus" in investigator.mcp_clients
     assert "kubernetes" in investigator.mcp_clients
 
 
-def test_base_investigator_budget_hierarchy():
+def test_base_investigator_budget_hierarchy(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "ci-dummy-google-key")
     # Constructor takes top precedence
     inv1 = InfrastructureInvestigator(token_budget=5555, max_iter=7, max_tool_calls=4)
     assert inv1.token_budget == 5555

@@ -433,13 +433,35 @@ Page on-call SRE if crash loop persists.
     assert secs[2]["chunk_id"] == "chunk 3/3"
 
 
-def test_resolve_runbook_section_metadata_otel_demo():
+def test_resolve_runbook_section_metadata_otel_demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from services.phase2_worker.runbook_index import resolve_runbook_section_metadata
+
+    rb_dir = tmp_path / "testbeds" / "otel-demo" / "runbooks"
+    rb_dir.mkdir(parents=True)
+    (rb_dir / "feature-flag-failure.md").write_text(
+        """---
+id: feature-flag-failure
+title: Feature Flag Failure Mitigation
+types: [runbook]
+symptoms: [Error rate spike after flag change]
+tags: [featureflags]
+---
+
+## Symptom
+Sudden error spike on checkout after flag rollout.
+
+## Remediation Steps
+1. Disable the broken flag using `toggle_feature_flag`.
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
 
     meta = resolve_runbook_section_metadata(
         runbook_id="feature-flag-failure",
         section="Remediation Steps",
         namespace="otel-demo",
+        index=[],
     )
     assert meta is not None
     assert meta["runbook_id"] == "feature-flag-failure"

@@ -18,6 +18,7 @@ import {
   IAMUsersResponse,
   IAMUserRecord,
   IAMKeyRecord,
+  IAMRoleRecord,
 } from '../types';
 
 const API_BASE = '/v1';
@@ -461,10 +462,42 @@ export async function getIamUsers(): Promise<IAMUsersResponse> {
   return request<IAMUsersResponse>('/iam/users');
 }
 
+export async function getIamRoles(): Promise<{ roles: IAMRoleRecord[]; builtin_roles: string[] }> {
+  return request('/iam/roles');
+}
+
+export async function createIamRole(payload: {
+  name: string;
+  display_name?: string;
+  description?: string;
+  scopes: string[];
+}): Promise<{ role: IAMRoleRecord }> {
+  return request('/iam/roles', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateIamRole(
+  roleName: string,
+  payload: { display_name?: string; description?: string; scopes?: string[] }
+): Promise<{ role: IAMRoleRecord }> {
+  return request(`/iam/roles/${encodeURIComponent(roleName)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteIamRole(roleName: string): Promise<{ status: string; role: string }> {
+  return request(`/iam/roles/${encodeURIComponent(roleName)}`, {
+    method: 'DELETE',
+  });
+}
+
 export async function createIamUser(payload: {
   username: string;
   display_name?: string;
-  role: 'admin' | 'operator' | 'viewer';
+  role: string;
   enabled?: boolean;
   telegram_user_id?: string | null;
   extra_scopes?: string[];
@@ -482,7 +515,7 @@ export async function updateIamUser(
   userId: string,
   payload: {
     display_name?: string;
-    role?: 'admin' | 'operator' | 'viewer';
+    role?: string;
     enabled?: boolean;
     telegram_user_id?: string | null;
     clear_telegram_user_id?: boolean;
