@@ -158,12 +158,31 @@ class Phase1Flow(Flow):
 
         self.merged_finding = merge_findings(all_findings, incident_id=self.incident_id)
 
-        # Write MergedFinding to incident:{id}:context in Redis
+        # Write MergedFinding to incident:{id}:context in Redis unless incident was dropped/closed
         if self.redis_client is not None:
             try:
-                context_key = f"incident:{self.incident_id}:context"
-                self.redis_client.set(context_key, self.merged_finding.model_dump_json())
-                logger.info("[Phase1Flow] MergedFinding saved to Redis at %s", context_key)
+                is_terminal = bool(self.redis_client.get(f"incident:{self.incident_id}:dropped"))
+                if not is_terminal:
+                    raw_state = self.redis_client.get(f"incident:{self.incident_id}:state")
+                    if raw_state:
+                        if isinstance(raw_state, (bytes, bytearray)):
+                            raw_state = raw_state.decode("utf-8")
+                        if isinstance(raw_state, str):
+                            try:
+                                state_val = json.loads(raw_state).get("state", "")
+                                if state_val in ("CLOSED", "RESOLVED"):
+                                    is_terminal = True
+                            except Exception:
+                                pass
+                if is_terminal:
+                    logger.warning(
+                        "[Phase1Flow] Skipping MergedFinding write for %s because incident is dropped or terminal",
+                        self.incident_id,
+                    )
+                else:
+                    context_key = f"incident:{self.incident_id}:context"
+                    self.redis_client.set(context_key, self.merged_finding.model_dump_json())
+                    logger.info("[Phase1Flow] MergedFinding saved to Redis at %s", context_key)
             except Exception as e:
                 logger.error("[Phase1Flow] Failed to write MergedFinding to Redis: %s", e)
 

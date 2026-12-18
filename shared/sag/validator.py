@@ -518,11 +518,15 @@ async def claim_action_execution(
         "claimed_at": datetime.now(timezone.utc).isoformat(),
     })
 
-    has_pool = (
-        getattr(redis_client, "connection_pool", None) is not None
-        and type(redis_client).__module__.startswith("redis.")
+    from shared.redis_runtime import require_real_redis_in_production
+
+    has_pool = require_real_redis_in_production(
+        redis_client,
+        "claim_action_execution",
+        require_eval=True,
+        exc_cls=PermissionError,
     )
-    if has_pool and callable(getattr(redis_client, "eval", None)):
+    if has_pool:
         eval_fn = getattr(redis_client, "eval")
         eval_args = (
             _CLAIM_EXECUTION_LUA,
@@ -919,9 +923,13 @@ async def verify_and_claim_action_execution(
     claim_key = f"incident:{incident_id}:action:{action_id}:claimed:{canonical}"
     lease_key = f"incident:{incident_id}:action:{action_id}:lease:{canonical}"
 
-    has_pool = (
-        getattr(redis_client, "connection_pool", None) is not None
-        and type(redis_client).__module__.startswith("redis.")
+    from shared.redis_runtime import require_real_redis_in_production
+
+    has_pool = require_real_redis_in_production(
+        redis_client,
+        "verify_and_claim_action_execution",
+        require_eval=True,
+        exc_cls=PermissionError,
     )
 
     if not has_pool:
@@ -946,7 +954,7 @@ async def verify_and_claim_action_execution(
         "claimed_at": datetime.now(timezone.utc).isoformat(),
     })
 
-    if has_pool and callable(getattr(redis_client, "eval", None)):
+    if has_pool:
         now_epoch = datetime.now(timezone.utc).timestamp()
         eval_fn = getattr(redis_client, "eval")
         eval_args = (
@@ -1095,11 +1103,14 @@ async def verify_execution_lease(
     canonical = canonicalize_tool_name(tool_name)
     lease_key = f"incident:{incident_id}:action:{action_id}:lease:{canonical}"
 
-    has_pool = (
-        getattr(redis_client, "connection_pool", None) is not None
-        and type(redis_client).__module__.startswith("redis.")
-    )
-    if has_pool and callable(getattr(redis_client, "eval", None)):
+    from shared.redis_runtime import require_real_redis_in_production
+
+    if require_real_redis_in_production(
+        redis_client,
+        "verify_execution_lease",
+        require_eval=True,
+        exc_cls=PermissionError,
+    ):
         eval_fn = getattr(redis_client, "eval")
         eval_args = (
             _VERIFY_LEASE_LUA,
@@ -1197,12 +1208,15 @@ async def release_execution_lease(
     canonical = canonicalize_tool_name(tool_name)
     lease_key = f"incident:{incident_id}:action:{action_id}:lease:{canonical}"
 
+    from shared.redis_runtime import is_production_env, require_real_redis_in_production
+
     try:
-        has_pool = (
-            getattr(redis_client, "connection_pool", None) is not None
-            and type(redis_client).__module__.startswith("redis.")
-        )
-        if has_pool and callable(getattr(redis_client, "eval", None)):
+        if require_real_redis_in_production(
+            redis_client,
+            "release_execution_lease",
+            require_eval=True,
+            exc_cls=PermissionError,
+        ):
             eval_fn = getattr(redis_client, "eval")
             eval_args = (_RELEASE_LEASE_LUA, 1, lease_key, nonce)
             if asyncio.iscoroutinefunction(eval_fn):
@@ -1228,6 +1242,10 @@ async def release_execution_lease(
                     res = del_fn(lease_key)
                     if inspect.isawaitable(res):
                         await res
+    except PermissionError:
+        if is_production_env():
+            raise
+        logger.warning("Failed to release execution lease %s due to non-real Redis client", lease_key)
     except Exception as exc:
         logger.warning("Failed to release execution lease %s: %s", lease_key, exc)
 

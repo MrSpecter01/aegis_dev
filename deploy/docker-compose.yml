@@ -25,7 +25,7 @@ services:
     restart: "no"
 
   # ---------------------------------------------------------------------------
-  # Redis — state store, job queues, session memory
+  # Redis — hot state, streams, leases (AOF persistence + per-service ACLs)
   # ---------------------------------------------------------------------------
   redis:
     image: redis:7-alpine
@@ -37,15 +37,52 @@ services:
     command:
       - sh
       - -c
-      - 'if [ -n "$REDIS_PASSWORD" ]; then exec redis-server --requirepass "$REDIS_PASSWORD"; else exec redis-server; fi'
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          {
+            printf 'user default off\n'
+            printf 'user aegis_api on >%s ~* &* +@all\n' "$$REDIS_PASSWORD"
+            printf 'user aegis_phase1 on >%s ~incident:* ~topology:* ~stream:* ~system:status:* ~system:halt:* +@read +@stream +set +hset +rpush +lpush +xadd +xack +xgroup +xreadgroup +ping\n' "$$REDIS_PASSWORD"
+            printf 'user aegis_phase2 on >%s ~incident:* ~sag:* ~topology:* ~stream:* ~system:status:* ~system:halt:* +@read +@stream +@scripting +set +hset +del +expire +rpush +xadd +xack +xgroup +xreadgroup +ping\n' "$$REDIS_PASSWORD"
+            printf 'user aegis_phase3 on >%s ~incident:* ~topology:* ~stream:* ~system:status:* ~system:halt:* +@read +@stream +set +hset +rpush +xadd +xack +xgroup +xreadgroup +ping\n' "$$REDIS_PASSWORD"
+            printf 'user aegis_mcp on >%s ~incident:* ~sag:* ~topology:* ~stream:audit:* ~system:status:* ~system:halt:* +@read +@scripting +set +del +expire +xadd +ping\n' "$$REDIS_PASSWORD"
+            printf 'user aegis_telegram on >%s ~incident:* ~system:status:* ~system:halt:* +@read +ping\n' "$$REDIS_PASSWORD"
+          } > /tmp/users.acl
+          exec redis-server --appendonly yes --appendfsync everysec --aclfile /tmp/users.acl
+        else
+          exec redis-server --appendonly yes --appendfsync everysec
+        fi
     volumes:
       - redis-data:/data
     healthcheck:
-      test: ["CMD-SHELL", 'if [ -n "$REDIS_PASSWORD" ]; then REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping; else redis-cli ping; fi']
+      test: ["CMD-SHELL", 'if [ -n "$$REDIS_PASSWORD" ]; then REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli --user aegis_api ping; else redis-cli ping; fi']
       interval: 10s
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    networks:
+      - aegis-internal
+
+  # ---------------------------------------------------------------------------
+  # PostgreSQL — durable store for Runtime IAM (users, hashed keys, grants) & audit logs
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: aegis-postgres
+    environment:
+      - POSTGRES_DB=aegis
+      - POSTGRES_USER=aegis
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-aegis_dev_pass}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aegis -d aegis"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Qdrant — vector DB for runbooks and prior incidents
@@ -65,6 +102,8 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    networks:
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Ollama — local LLM serving (profile: ollama)
@@ -78,12 +117,15 @@ services:
     volumes:
       - ollama-models:/root/.ollama
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:11434/api/tags || exit 1"]
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 10
       start_period: 30s
     restart: unless-stopped
+    networks:
+      - aegis-edge
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Prometheus — metrics collection (profile: monitoring)
@@ -111,7 +153,7 @@ services:
       retries: 5
     restart: unless-stopped
     networks:
-      - default
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Alertmanager — alert routing and webhook dispatch (profile: monitoring)
@@ -135,7 +177,7 @@ services:
       retries: 5
     restart: unless-stopped
     networks:
-      - default
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Loki — log aggregation (profile: monitoring)
@@ -153,6 +195,8 @@ services:
     command:
       - "-config.file=/etc/loki/local-config.yaml"
     restart: unless-stopped
+    networks:
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Tempo — distributed tracing (profile: monitoring)
@@ -173,6 +217,8 @@ services:
       - "-config.file=/etc/tempo/tempo.yaml"
       - "-target=all"
     restart: unless-stopped
+    networks:
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Grafana — observability dashboards (profile: monitoring)
@@ -203,6 +249,9 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    networks:
+      - aegis-edge
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Aegis API Server (core service)
@@ -234,7 +283,9 @@ services:
         required: false
     environment:
       - REDIS_URL=redis://redis:6379
+      - REDIS_USER=aegis_api
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - DATABASE_URL=${DATABASE_URL:-postgresql://aegis:${POSTGRES_PASSWORD:-aegis_dev_pass}@postgres:5432/aegis}
       - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
@@ -254,6 +305,8 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8080/v1/ready || exit 1"]
       interval: 10s
@@ -261,7 +314,8 @@ services:
       retries: 5
     restart: unless-stopped
     networks:
-      - default
+      - aegis-edge
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Aegis FastMCP Server (Core Unified service, port 9000)
@@ -282,6 +336,7 @@ services:
       - ../shared:/app/shared:ro
     environment:
       - REDIS_URL=redis://redis:6379
+      - REDIS_USER=aegis_mcp
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - AEGIS_ENV=${AEGIS_ENV:-development}
@@ -312,7 +367,8 @@ services:
       retries: 5
     restart: unless-stopped
     networks:
-      - default
+      - aegis-edge
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Isolated MCP Servers (profile: mcp-isolated, ports 9001-9008)
@@ -341,6 +397,8 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    networks:
+      - aegis-internal
 
   loki-mcp:
     profiles:
@@ -366,6 +424,8 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    networks:
+      - aegis-internal
 
   tempo-mcp:
     profiles:
@@ -391,6 +451,8 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    networks:
+      - aegis-internal
 
   k8s-mcp:
     profiles:
@@ -420,6 +482,9 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    networks:
+      - aegis-edge
+      - aegis-internal
 
   argocd-mcp:
     profiles:
@@ -447,6 +512,9 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    networks:
+      - aegis-edge
+      - aegis-internal
 
   github-mcp:
     profiles:
@@ -473,6 +541,9 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    networks:
+      - aegis-edge
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Topology MCP Server (core service)
@@ -492,6 +563,7 @@ services:
       - ../shared:/app/shared:ro
     environment:
       - REDIS_URL=redis://redis:6379
+      - REDIS_USER=aegis_mcp
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - AEGIS_ENV=${AEGIS_ENV:-development}
@@ -506,6 +578,8 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    networks:
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Phase 1 Worker — Investigator Agents (CrewAI Flows)
@@ -525,6 +599,7 @@ services:
       - ../services/phase1_worker:/app/services/phase1_worker:ro
     environment:
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - REDIS_USER=aegis_phase1
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - AEGIS_API_URL=${AEGIS_INTERNAL_API_URL:-http://aegis-api:8081}
@@ -548,6 +623,9 @@ services:
       - 8.8.8.8
       - 1.1.1.1
     restart: unless-stopped
+    networks:
+      - aegis-edge
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Phase 2 Worker — Remediation Agent (LangGraph)
@@ -567,6 +645,7 @@ services:
       - ../services/phase2_worker:/app/services/phase2_worker:ro
     environment:
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - REDIS_USER=aegis_phase2
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - AEGIS_API_URL=${AEGIS_INTERNAL_API_URL:-http://aegis-api:8081}
@@ -590,6 +669,9 @@ services:
       - 8.8.8.8
       - 1.1.1.1
     restart: unless-stopped
+    networks:
+      - aegis-edge
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Phase 3 Worker — Scribe Agent (LangGraph)
@@ -609,6 +691,7 @@ services:
       - ../services/phase3_worker:/app/services/phase3_worker:ro
     environment:
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - REDIS_USER=aegis_phase3
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - AEGIS_API_URL=${AEGIS_INTERNAL_API_URL:-http://aegis-api:8081}
@@ -633,6 +716,9 @@ services:
       - 8.8.8.8
       - 1.1.1.1
     restart: unless-stopped
+    networks:
+      - aegis-edge
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Telegram Bot Service (core service, port 8088)
@@ -665,6 +751,9 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    networks:
+      - aegis-edge
+      - aegis-internal
 
   # ---------------------------------------------------------------------------
   # Aegis Operational Dashboard (React SPA, port 3000)
@@ -684,6 +773,8 @@ services:
       aegis-api:
         condition: service_healthy
     restart: unless-stopped
+    networks:
+      - aegis-edge
 
 
 
@@ -705,6 +796,8 @@ services:
     volumes:
       - minio-data:/data
     restart: unless-stopped
+    networks:
+      - aegis-internal
 
 
 # ---------------------------------------------------------------------------
@@ -712,6 +805,7 @@ services:
 # ---------------------------------------------------------------------------
 volumes:
   redis-data:
+  postgres-data:
   qdrant-data:
   ollama-models:
   prometheus-data:
@@ -721,5 +815,9 @@ volumes:
   minio-data:
 
 networks:
-  default:
+  aegis-edge:
+    driver: bridge
+  aegis-internal:
+    driver: bridge
+    internal: true
   # To attach Aegis to a local Kind cluster network (e.g. Boutique sample), include deploy/docker-compose.kind.yml

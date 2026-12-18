@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import logging
 from typing import Any, Dict, List, Optional
+import uuid
 
 logger = logging.getLogger("aegis.audit")
 
@@ -29,6 +30,18 @@ _audit_context_var: ContextVar[Dict[str, Optional[str]]] = ContextVar(
     default={"incident_id": None, "caller": None},
 )
 _audit_redis_client: Optional[Any] = None
+_audit_db: Optional[Any] = None
+
+
+def set_audit_db(db: Any) -> None:
+    """Register the process-level DurableDB handle used for persistent audit records."""
+    global _audit_db
+    _audit_db = db
+
+
+def get_audit_db() -> Optional[Any]:
+    """Return the registered process-level DurableDB handle for audit records."""
+    return _audit_db
 
 
 def set_audit_redis_client(redis_client: Any) -> None:
@@ -105,8 +118,9 @@ def record_interaction(
     incident_id: Optional[str] = None,
     latency_ms: Optional[float] = None,
     details: Optional[Dict[str, Any]] = None,
+    db: Optional[Any] = None,
 ) -> Optional[str]:
-    """Record an inbound or outbound interaction to logs and Redis Stream 'stream:audit:interactions'."""
+    """Record an inbound or outbound interaction to logs, DurableDB, and Redis audit stream."""
     now_iso = datetime.now(timezone.utc).isoformat()
     safe_details = sanitize_audit_details(details or {})
 
@@ -124,8 +138,43 @@ def record_interaction(
         incident_id or "",
     )
 
+    db_id: Optional[str] = None
+    target_db = db if db is not None else _audit_db
+    if target_db is not None and hasattr(target_db, "execute"):
+        db_id = f"aud-{uuid.uuid4().hex[:16]}"
+        try:
+            target_db.execute(
+                """
+                INSERT INTO audit_interactions (
+                    id, timestamp, direction, category, actor, entity_type,
+                    key_id, credential_ref, target, action, external,
+                    status, incident_id, latency_ms, details
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    db_id,
+                    now_iso,
+                    str(direction),
+                    str(category),
+                    str(actor),
+                    str(entity_type or ""),
+                    str(key_id or ""),
+                    str(credential_ref or ""),
+                    str(target),
+                    str(action),
+                    1 if external else 0,
+                    str(status),
+                    str(incident_id or ""),
+                    round(float(latency_ms), 2) if latency_ms is not None else None,
+                    json.dumps(safe_details, default=str),
+                ),
+            )
+        except Exception as exc:
+            logger.debug("Failed writing interaction audit entry to DurableDB: %s", exc)
+            db_id = None
+
     if redis_client is None or not hasattr(redis_client, "xadd"):
-        return None
+        return db_id
 
     fields: Dict[str, str] = {
         "timestamp": now_iso,
@@ -154,12 +203,14 @@ def record_interaction(
             )
         except TypeError:
             res = redis_client.xadd(AUDIT_STREAM_KEY, fields)
+        if db_id is not None:
+            return db_id
         if isinstance(res, (bytes, bytearray)):
             return res.decode("utf-8")
         return str(res) if res is not None else None
     except Exception as exc:
         logger.debug("Failed writing interaction audit entry: %s", exc)
-        return None
+        return db_id
 
 
 async def record_interaction_async(
@@ -167,7 +218,8 @@ async def record_interaction_async(
     **kwargs: Any,
 ) -> Optional[str]:
     """Async-safe wrapper around record_interaction using asyncio.to_thread."""
-    if redis_client is None or not hasattr(redis_client, "xadd"):
+    has_db = (kwargs.get("db") is not None or _audit_db is not None)
+    if not has_db and (redis_client is None or not hasattr(redis_client, "xadd")):
         return record_interaction(None, **kwargs)
     return await asyncio.to_thread(record_interaction, redis_client, **kwargs)
 
@@ -184,11 +236,61 @@ def list_interactions(
     direction: Optional[str] = None,
     external_only: bool = False,
     incident_id: Optional[str] = None,
+    db: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
-    """Query recent interaction audit records from Redis Stream newest-first."""
+    """Query recent interaction audit records from DurableDB (if active) or Redis Stream newest-first."""
+    safe_limit = max(1, min(int(limit or 100), 500))
+    target_db = db if db is not None else _audit_db
+    if target_db is not None and hasattr(target_db, "fetchall"):
+        clauses: List[str] = []
+        params: List[Any] = []
+        if direction:
+            clauses.append("direction = ?")
+            params.append(direction)
+        if external_only:
+            clauses.append("external = 1")
+        if incident_id:
+            clauses.append("incident_id = ?")
+            params.append(incident_id)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM audit_interactions{where_sql} ORDER BY timestamp DESC LIMIT ?"
+        params.append(safe_limit)
+        try:
+            rows = target_db.fetchall(sql, tuple(params))
+            db_results: List[Dict[str, Any]] = []
+            for row in rows:
+                parsed_details: Any = {}
+                raw_det = row.get("details")
+                if raw_det:
+                    try:
+                        parsed_details = json.loads(raw_det)
+                    except Exception:
+                        parsed_details = {"raw": raw_det}
+                db_results.append(
+                    {
+                        "id": str(row.get("id") or ""),
+                        "timestamp": str(row.get("timestamp") or ""),
+                        "direction": str(row.get("direction") or ""),
+                        "category": str(row.get("category") or ""),
+                        "actor": str(row.get("actor") or ""),
+                        "entity_type": str(row.get("entity_type") or ""),
+                        "key_id": str(row.get("key_id") or ""),
+                        "credential_ref": str(row.get("credential_ref") or ""),
+                        "target": str(row.get("target") or ""),
+                        "action": str(row.get("action") or ""),
+                        "external": bool(row.get("external")),
+                        "status": str(row.get("status") or ""),
+                        "incident_id": str(row.get("incident_id") or ""),
+                        "latency_ms": row.get("latency_ms"),
+                        "details": parsed_details,
+                    }
+                )
+            return db_results
+        except Exception as exc:
+            logger.warning("Failed reading audit interactions from DurableDB: %s", exc)
+
     if redis_client is None:
         return []
-    safe_limit = max(1, min(int(limit or 100), 500))
     fetch_count = max(safe_limit * 4, 200)
 
     raw_items: List[Any] = []

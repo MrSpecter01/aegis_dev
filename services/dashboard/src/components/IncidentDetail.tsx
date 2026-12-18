@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Incident, LedgerEntry, ActionRecord, TopologyGraph, IncidentReportResponse } from '../types';
+import { AuthPrincipal, Incident, LedgerEntry, ActionRecord, TopologyGraph, IncidentReportResponse } from '../types';
 import {
   getIncident,
   getIncidentLedger,
@@ -27,9 +27,10 @@ interface IncidentDetailProps {
   incidentId: string;
   onBack: () => void;
   isEmergencyHalted?: boolean;
+  currentUser?: AuthPrincipal | null;
 }
 
-export const IncidentDetail: React.FC<IncidentDetailProps> = ({ incidentId, onBack, isEmergencyHalted }) => {
+export const IncidentDetail: React.FC<IncidentDetailProps> = ({ incidentId, onBack, isEmergencyHalted, currentUser }) => {
   const [incident, setIncident] = useState<Incident | null>(null);
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [actionRecord, setActionRecord] = useState<ActionRecord | null>(null);
@@ -199,6 +200,7 @@ export const IncidentDetail: React.FC<IncidentDetailProps> = ({ incidentId, onBa
       {/* Action Controls (Standby, Resume, Escalate, Close, Steer, Deny) */}
       <ActionControls
         incident={incident}
+        currentUser={currentUser}
         onPause={handlePause}
         onResume={handleResume}
         onEscalate={handleEscalate}
@@ -222,6 +224,7 @@ export const IncidentDetail: React.FC<IncidentDetailProps> = ({ incidentId, onBa
         <ApprovalQueue
           actionRecord={actionRecord}
           incidentState={incident.state}
+          currentUser={currentUser}
           onApprove={handleApprove}
           onDeny={handleDeny}
           onSteer={handleSteerAction}

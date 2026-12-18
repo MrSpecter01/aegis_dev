@@ -34,6 +34,7 @@ import {
   Key,
 } from './Icons';
 import {
+  AuthPrincipal,
   SagPoliciesConfig,
   AgentsConfig,
   AgentRoleConfig,
@@ -44,8 +45,16 @@ import {
   IdentitiesPublicResponse,
   DriftStatusResponse,
 } from '../types';
+import { hasScope } from '../utils/permissions';
 
-export const ConfigEditor: React.FC = () => {
+interface ConfigEditorProps {
+  currentUser?: AuthPrincipal | null;
+}
+
+export const ConfigEditor: React.FC<ConfigEditorProps> = ({ currentUser }) => {
+  const canWriteConfig = hasScope(currentUser, 'config:write');
+  const canReadDeep = hasScope(currentUser, 'config:read_deep');
+  const canReadProviders = hasScope(currentUser, 'config:providers:read');
   const [activeTab, setActiveTab] = useState<'agents' | 'sag' | 'mcp' | 'system' | 'providers'>('agents');
   const [agentsConfig, setAgentsConfig] = useState<AgentsConfig | null>(null);
   const [sagConfig, setSagConfig] = useState<SagPoliciesConfig | null>(null);
@@ -143,9 +152,9 @@ export const ConfigEditor: React.FC = () => {
         getSagConfig().catch(() => null),
         getMcpConfig().catch(() => null),
         getSystemConfig().catch(() => null),
-        getProviderConfig().catch(() => null),
-        getIdentitiesConfig().catch(() => null),
-        getDriftStatus().catch(() => null),
+        canReadProviders ? getProviderConfig().catch(() => null) : Promise.resolve(null),
+        canReadDeep ? getIdentitiesConfig().catch(() => null) : Promise.resolve(null),
+        canReadDeep ? getDriftStatus().catch(() => null) : Promise.resolve(null),
       ]);
       setAgentsConfig(agents);
       setSagConfig(sag);
@@ -163,8 +172,19 @@ export const ConfigEditor: React.FC = () => {
   };
 
   useEffect(() => {
+    if ((!canReadProviders && activeTab === 'providers') || (!canReadDeep && activeTab === 'system')) {
+      setActiveTab('agents');
+    }
     loadAll();
-  }, []);
+  }, [canReadDeep, canReadProviders]);
+
+  const isRedacted = Boolean(
+    !canReadDeep ||
+    (agentsConfig as any)?.redacted ||
+    (sagConfig as any)?.redacted ||
+    (mcpConfig as any)?.redacted ||
+    (systemConfig as any)?.redacted
+  );
 
   // =========================================================================
   // Agent Edit Handlers & Old -> New Prompt
@@ -718,21 +738,39 @@ export const ConfigEditor: React.FC = () => {
             <Layers size={14} />
             <span>Registered MCP Servers</span>
           </button>
-          <button
-            onClick={() => setActiveTab('system')}
-            className={`btn btn-sm ${activeTab === 'system' ? 'btn-primary' : 'btn-ghost'}`}
-          >
-            <Settings size={14} />
-            <span>System Topology & Ingestion</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('providers')}
-            className={`btn btn-sm ${activeTab === 'providers' ? 'btn-primary' : 'btn-ghost'}`}
-          >
-            <Key size={14} />
-            <span>LLM Provider Keys & Endpoints</span>
-          </button>
+          {canReadDeep && (
+            <button
+              onClick={() => setActiveTab('system')}
+              className={`btn btn-sm ${activeTab === 'system' ? 'btn-primary' : 'btn-ghost'}`}
+            >
+              <Settings size={14} />
+              <span>System Topology & Ingestion</span>
+            </button>
+          )}
+          {canReadProviders && (
+            <button
+              onClick={() => setActiveTab('providers')}
+              className={`btn btn-sm ${activeTab === 'providers' ? 'btn-primary' : 'btn-ghost'}`}
+            >
+              <Key size={14} />
+              <span>LLM Provider Keys & Endpoints</span>
+            </button>
+          )}
         </div>
+
+        {isRedacted && (
+          <div style={{
+            marginBottom: '18px',
+            padding: '10px 14px',
+            borderRadius: '8px',
+            backgroundColor: 'rgba(56, 189, 248, 0.1)',
+            border: '1px solid rgba(56, 189, 248, 0.3)',
+            color: '#bae6fd',
+            fontSize: '0.8rem',
+          }}>
+            High-level configuration overview only. Deep configuration values, endpoints, and policy editing require higher permissions.
+          </div>
+        )}
 
         {/* =================================================================== */}
         {/* TAB 1: AGENTS CONFIGURATION */}
@@ -743,10 +781,12 @@ export const ConfigEditor: React.FC = () => {
               <p style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
                 Configure LLM providers, primary reasoning models, fallback chains, and context token ceilings.
               </p>
-              <button onClick={() => openHistory('agents')} className="btn btn-sm btn-secondary">
-                <RefreshCw size={14} />
-                <span>Version History & Rollback</span>
-              </button>
+              {canWriteConfig && (
+                <button onClick={() => openHistory('agents')} className="btn btn-sm btn-secondary">
+                  <RefreshCw size={14} />
+                  <span>Version History & Rollback</span>
+                </button>
+              )}
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '16px' }}>
@@ -845,13 +885,15 @@ export const ConfigEditor: React.FC = () => {
                       </div>
 
                       {/* Action Button */}
-                      <button
-                        onClick={() => startEditAgent(role, conf)}
-                        className="btn btn-sm btn-secondary"
-                        style={{ width: '100%', justifyContent: 'center' }}
-                      >
-                        Edit Role Configuration
-                      </button>
+                      {canWriteConfig && (
+                        <button
+                          onClick={() => startEditAgent(role, conf)}
+                          className="btn btn-sm btn-secondary"
+                          style={{ width: '100%', justifyContent: 'center' }}
+                        >
+                          Edit Role Configuration
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -1147,10 +1189,12 @@ export const ConfigEditor: React.FC = () => {
               <p style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
                 Safety Action Gateway (SAG) tool validation policies, autonomous pre-approval gates, and human approval rules.
               </p>
-              <button onClick={() => openHistory('sag')} className="btn btn-sm btn-secondary">
-                <RefreshCw size={14} />
-                <span>Policy Version History</span>
-              </button>
+              {canWriteConfig && (
+                <button onClick={() => openHistory('sag')} className="btn btn-sm btn-secondary">
+                  <RefreshCw size={14} />
+                  <span>Policy Version History</span>
+                </button>
+              )}
             </div>
 
             {/* Filter Bar */}
@@ -1275,15 +1319,18 @@ export const ConfigEditor: React.FC = () => {
                                 <button
                                   onClick={() => handlePromptTogglePolicy(name, 'pre_approved', !!policy.pre_approved)}
                                   className={`btn btn-sm ${policy.pre_approved ? 'btn-danger' : 'btn-success'}`}
-                                  style={{ fontSize: '0.75rem', padding: '4px 10px' }}
+                                  disabled={!canWriteConfig}
+                                  title={!canWriteConfig ? 'Requires config:write permission' : undefined}
+                                  style={{ fontSize: '0.75rem', padding: '4px 10px', opacity: canWriteConfig ? 1 : 0.45 }}
                                 >
                                   {policy.pre_approved ? 'Revoke Pre-Approval' : 'Grant Pre-Approval'}
                                 </button>
                                 <button
                                   onClick={() => handlePromptTogglePolicy(name, 'requires_approval', !!policy.requires_approval)}
                                   className="btn btn-sm btn-ghost"
-                                  style={{ fontSize: '0.75rem', padding: '4px 8px' }}
-                                  title="Toggle requires_approval gate"
+                                  disabled={!canWriteConfig}
+                                  style={{ fontSize: '0.75rem', padding: '4px 8px', opacity: canWriteConfig ? 1 : 0.45 }}
+                                  title={!canWriteConfig ? 'Requires config:write permission' : 'Toggle requires_approval gate'}
                                 >
                                   {policy.requires_approval ? 'Set As Read' : 'Set As Gate'}
                                 </button>
@@ -1313,10 +1360,12 @@ export const ConfigEditor: React.FC = () => {
                 <p style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
                   Active Model Context Protocol (FastMCP) servers, endpoint URLs, and registered agent tools.
                 </p>
-                <button onClick={() => openRawEditor('mcp')} className="btn btn-sm btn-secondary">
-                  <Settings size={14} />
-                  <span>Edit Raw Configuration</span>
-                </button>
+                {canWriteConfig && (
+                  <button onClick={() => openRawEditor('mcp')} className="btn btn-sm btn-secondary">
+                    <Settings size={14} />
+                    <span>Edit Raw Configuration</span>
+                  </button>
+                )}
               </div>
 
               {mcpServerEntries.length === 0 ? (
@@ -1326,11 +1375,15 @@ export const ConfigEditor: React.FC = () => {
               ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '16px' }}>
                   {mcpServerEntries.map(([name, srv]) => {
-                    const endpointDisplay =
-                      srv?.transport === 'stdio' && srv?.command
-                        ? `stdio: ${srv.command}${srv.args?.length ? ` ${srv.args.join(' ')}` : ''}`
-                        : srv?.server_url || '—';
-                    const toolsList = Array.isArray(srv?.tools) ? srv.tools : [];
+                    const srvAny = srv as MCPServerConfig & { tool_count?: number };
+                    const isMcpRedacted = Boolean(mcpConfig?.redacted);
+                    const endpointDisplay = isMcpRedacted
+                      ? `Redacted (${srvAny?.transport || 'sse'})`
+                      : srvAny?.transport === 'stdio' && srvAny?.command
+                        ? `stdio: ${srvAny.command}${srvAny.args?.length ? ` ${srvAny.args.join(' ')}` : ''}`
+                        : srvAny?.server_url || '—';
+                    const toolsList = Array.isArray(srvAny?.tools) ? srvAny.tools : [];
+                    const toolCount = typeof srvAny?.tool_count === 'number' ? srvAny.tool_count : toolsList.length;
 
                     return (
                       <div key={name} className="glass-card" style={{ padding: '16px', borderRadius: '8px' }}>
@@ -1355,7 +1408,7 @@ export const ConfigEditor: React.FC = () => {
 
                         <div style={{ marginBottom: '8px' }}>
                           <span style={{ fontSize: '0.72rem', color: '#94a3b8', textTransform: 'uppercase' }}>
-                            Registered Tools ({toolsList.length}):
+                            Registered Tools ({toolCount}):
                           </span>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px' }}>
                             {toolsList.map((t, idx) => {
@@ -1391,16 +1444,18 @@ export const ConfigEditor: React.FC = () => {
         {/* =================================================================== */}
         {/* TAB 4: SYSTEM TOPOLOGY & INGESTION CONFIG */}
         {/* =================================================================== */}
-        {activeTab === 'system' && (
+        {activeTab === 'system' && canReadDeep && (
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <p style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
                 System-level runtime configuration, SLO convergence monitors, alert ingestion schemas, and notification triggers.
               </p>
-              <button onClick={() => openRawEditor('system')} className="btn btn-sm btn-secondary">
-                <Settings size={14} />
-                <span>Edit Raw Configuration</span>
-              </button>
+              {canWriteConfig && (
+                <button onClick={() => openRawEditor('system')} className="btn btn-sm btn-secondary">
+                  <Settings size={14} />
+                  <span>Edit Raw Configuration</span>
+                </button>
+              )}
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '16px' }}>
@@ -1411,63 +1466,106 @@ export const ConfigEditor: React.FC = () => {
                 </h4>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
                   <div>Environment: <strong style={{ color: '#f8fafc' }}>{systemConfig?.system?.environment || 'development'}</strong></div>
-                  <div>Log Level: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.system?.log_level || 'INFO'}</strong></div>
                   <div>API Port: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.system?.api_port || 8080}</strong></div>
-                  <div>Control Plane URL: <code className="mono" style={{ color: '#38bdf8' }}>{systemConfig?.system?.api_url || 'http://localhost:8080'}</code></div>
+                  {canReadDeep && !systemConfig?.redacted && (
+                    <>
+                      <div>Log Level: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.system?.log_level || 'INFO'}</strong></div>
+                      <div>Control Plane URL: <code className="mono" style={{ color: '#38bdf8' }}>{systemConfig?.system?.api_url || 'http://localhost:8080'}</code></div>
+                    </>
+                  )}
                 </div>
               </div>
 
-              {/* Card 2: State Store & Memory */}
-              <div className="glass-card" style={{ padding: '16px' }}>
-                <h4 style={{ fontSize: '0.85rem', fontWeight: 800, color: '#10b981', marginBottom: '8px' }}>
-                  Redis State & Queue Store
-                </h4>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
-                  <div>URL: <code className="mono" style={{ color: '#38bdf8' }}>{systemConfig?.redis?.url || 'redis://localhost:6379'}</code></div>
-                  <div>Database: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.redis?.db ?? 0}</strong></div>
-                  <div>Health: <span className="badge badge-state-resolved">HEALTHY</span></div>
-                </div>
-              </div>
+              {canReadDeep && !systemConfig?.redacted && (
+                <>
+                  {/* Card 2: State Store & Memory */}
+                  <div className="glass-card" style={{ padding: '16px' }}>
+                    <h4 style={{ fontSize: '0.85rem', fontWeight: 800, color: '#10b981', marginBottom: '8px' }}>
+                      Redis Hot State &amp; Queue Store
+                    </h4>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
+                      <div>URL: <code className="mono" style={{ color: '#38bdf8' }}>{systemConfig?.redis?.url || 'redis://localhost:6379'}</code></div>
+                      <div>Database: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.redis?.db ?? 0}</strong></div>
+                      <div>Persistence: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.redis?.aof_enabled !== false ? 'AOF (everysec)' : 'Memory'}</strong></div>
+                      <div>
+                        ACLs:{' '}
+                        <span className={`badge ${systemConfig?.redis?.acl_enabled ? 'badge-state-resolved' : 'badge-state'}`}>
+                          {systemConfig?.redis?.acl_enabled ? 'ENABLED' : 'DEV'}
+                        </span>
+                      </div>
+                      <div>Health: <span className="badge badge-state-resolved">HEALTHY</span></div>
+                    </div>
+                  </div>
 
-              {/* Card 3: Vector Database (Qdrant) */}
-              <div className="glass-card" style={{ padding: '16px' }}>
-                <h4 style={{ fontSize: '0.85rem', fontWeight: 800, color: '#c084fc', marginBottom: '8px' }}>
-                  Qdrant Vector Database
-                </h4>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
-                  <div>URL: <code className="mono" style={{ color: '#38bdf8' }}>{systemConfig?.qdrant?.url || 'http://localhost:6333'}</code></div>
-                  <div>Collection: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.qdrant?.collection || 'aegis_runbooks'}</strong></div>
-                  <div>Embedding Provider: <strong style={{ color: '#f8fafc' }}>{systemConfig?.qdrant?.embedding_provider || 'ollama'}</strong></div>
-                  <div>Model: <code className="mono" style={{ color: '#cbd5e1' }}>{systemConfig?.qdrant?.embedding_model || 'qwen3-embedding'}</code></div>
-                </div>
-              </div>
+                  {/* Card 2b: Durable Database (IAM & Audit) */}
+                  <div className="glass-card" style={{ padding: '16px' }}>
+                    <h4 style={{ fontSize: '0.85rem', fontWeight: 800, color: '#38bdf8', marginBottom: '8px' }}>
+                      Durable Database (IAM &amp; Audit)
+                    </h4>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
+                      <div>
+                        Backend:{' '}
+                        <strong className="mono" style={{ color: '#f8fafc', textTransform: 'uppercase' }}>
+                          {systemConfig?.durable_db?.backend || 'postgres'}
+                        </strong>
+                      </div>
+                      <div>
+                        Target:{' '}
+                        <code className="mono" style={{ color: '#38bdf8', wordBreak: 'break-all' }}>
+                          {systemConfig?.durable_db?.target || '—'}
+                        </code>
+                      </div>
+                      <div>Scope: <span style={{ color: '#94a3b8' }}>Runtime IAM, Hashed Keys, Audit Log</span></div>
+                      <div>
+                        Health:{' '}
+                        <span className={`badge ${systemConfig?.durable_db?.healthy ? 'badge-state-resolved' : 'badge-state-escalated'}`}>
+                          {systemConfig?.durable_db?.healthy ? 'HEALTHY' : 'UNAVAILABLE'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
 
-              {/* Card 4: SLO Convergence Monitor */}
-              <div className="glass-card" style={{ padding: '16px' }}>
-                <h4 style={{ fontSize: '0.85rem', fontWeight: 800, color: '#f59e0b', marginBottom: '8px' }}>
-                  SLO Convergence Monitor
-                </h4>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
-                  <div>Stateless Bake: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.convergence?.bake_time_seconds_stateless || 60}s</strong></div>
-                  <div>Stateful Bake: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.convergence?.bake_time_seconds_stateful || 120}s</strong></div>
-                  <div>Poll Interval: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.convergence?.poll_interval_seconds || 30}s</strong></div>
-                  <div>Error Rate Threshold: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.convergence?.slo?.error_rate_threshold ?? 0.01}</strong></div>
-                  <div>P99 Latency Limit: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.convergence?.slo?.p99_latency_ms ?? 500}ms</strong></div>
-                </div>
-              </div>
+                  {/* Card 3: Vector Database (Qdrant) */}
+                  <div className="glass-card" style={{ padding: '16px' }}>
+                    <h4 style={{ fontSize: '0.85rem', fontWeight: 800, color: '#c084fc', marginBottom: '8px' }}>
+                      Qdrant Vector Database
+                    </h4>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
+                      <div>URL: <code className="mono" style={{ color: '#38bdf8' }}>{systemConfig?.qdrant?.url || 'http://localhost:6333'}</code></div>
+                      <div>Collection: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.qdrant?.collection || 'aegis_runbooks'}</strong></div>
+                      <div>Embedding Provider: <strong style={{ color: '#f8fafc' }}>{systemConfig?.qdrant?.embedding_provider || 'ollama'}</strong></div>
+                      <div>Model: <code className="mono" style={{ color: '#cbd5e1' }}>{systemConfig?.qdrant?.embedding_model || 'qwen3-embedding'}</code></div>
+                    </div>
+                  </div>
 
-              {/* Card 5: Telegram Bot Notifications */}
-              <div className="glass-card" style={{ padding: '16px' }}>
-                <h4 style={{ fontSize: '0.85rem', fontWeight: 800, color: '#38bdf8', marginBottom: '8px' }}>
-                  Telegram Notifications
-                </h4>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
-                  <div>Status: <span className={`badge ${systemConfig?.telegram?.enabled ? 'badge-state-resolved' : 'badge-state'}`}>{systemConfig?.telegram?.enabled ? 'ENABLED' : 'DISABLED'}</span></div>
-                  <div>Bot Service URL: <code className="mono" style={{ color: '#38bdf8' }}>{systemConfig?.telegram?.bot_url || 'http://localhost:8088'}</code></div>
-                  <div>Port: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.telegram?.service_port || 8088}</strong></div>
-                  <div>Triggers: <span style={{ color: '#94a3b8' }}>Creation, Triage, Approval, Escalation, Closure</span></div>
-                </div>
-              </div>
+                  {/* Card 4: SLO Convergence Monitor */}
+                  <div className="glass-card" style={{ padding: '16px' }}>
+                    <h4 style={{ fontSize: '0.85rem', fontWeight: 800, color: '#f59e0b', marginBottom: '8px' }}>
+                      SLO Convergence Monitor
+                    </h4>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
+                      <div>Stateless Bake: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.convergence?.bake_time_seconds_stateless || 60}s</strong></div>
+                      <div>Stateful Bake: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.convergence?.bake_time_seconds_stateful || 120}s</strong></div>
+                      <div>Poll Interval: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.convergence?.poll_interval_seconds || 30}s</strong></div>
+                      <div>Error Rate Threshold: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.convergence?.slo?.error_rate_threshold ?? 0.01}</strong></div>
+                      <div>P99 Latency Limit: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.convergence?.slo?.p99_latency_ms ?? 500}ms</strong></div>
+                    </div>
+                  </div>
+
+                  {/* Card 5: Telegram Bot Notifications */}
+                  <div className="glass-card" style={{ padding: '16px' }}>
+                    <h4 style={{ fontSize: '0.85rem', fontWeight: 800, color: '#38bdf8', marginBottom: '8px' }}>
+                      Telegram Notifications
+                    </h4>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.8rem' }}>
+                      <div>Status: <span className={`badge ${systemConfig?.telegram?.enabled ? 'badge-state-resolved' : 'badge-state'}`}>{systemConfig?.telegram?.enabled ? 'ENABLED' : 'DISABLED'}</span></div>
+                      <div>Bot Service URL: <code className="mono" style={{ color: '#38bdf8' }}>{systemConfig?.telegram?.bot_url || 'http://localhost:8088'}</code></div>
+                      <div>Port: <strong className="mono" style={{ color: '#f8fafc' }}>{systemConfig?.telegram?.service_port || 8088}</strong></div>
+                      <div>Triggers: <span style={{ color: '#94a3b8' }}>Creation, Triage, Approval, Escalation, Closure</span></div>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Registered Entities & Identity Registry (Secrets Never Exposed) */}
@@ -1476,42 +1574,15 @@ export const ConfigEditor: React.FC = () => {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
                   <div>
                     <h4 style={{ fontSize: '0.9rem', fontWeight: 800, color: '#38bdf8' }}>
-                      Registered Identities &amp; Scoped Access Registry
+                      Registered Entities &amp; Service Identity Registry
                     </h4>
                     <p style={{ fontSize: '0.75rem', color: '#94a3b8', marginTop: '2px' }}>
-                      Multi-operator keys, Telegram user bindings, webhook emitters (port 8080), and Docker-internal Aegis services (port 8081).
+                      Webhook emitters (port 8080), external clients, and Docker-internal Aegis services (port 8081). Manage human operators under Users &amp; Keys.
                     </p>
                   </div>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '12px' }}>
-                  <div>
-                    <div style={{ fontSize: '0.72rem', color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700, marginBottom: '6px' }}>
-                      Operators ({identitiesConfig.operators.length})
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                      {identitiesConfig.operators.map((op) => (
-                        <div key={op.id} style={{ padding: '8px 10px', borderRadius: '6px', backgroundColor: 'rgba(15, 23, 42, 0.6)', border: '1px solid var(--border-subtle)', fontSize: '0.76rem' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <strong className="mono" style={{ color: '#f8fafc' }}>{op.username}</strong>
-                            <span className={`badge ${op.key_configured ? 'badge-state-resolved' : 'badge-state'}`}>
-                              {op.role.toUpperCase()} • {op.key_configured ? 'KEY SET' : 'NO KEY'}
-                            </span>
-                          </div>
-                          <div style={{ color: '#94a3b8', marginTop: '3px', fontSize: '0.72rem' }}>
-                            Key Env: <code className="mono">{op.api_key_env || '—'}</code>
-                            {op.telegram_user_id_env
-                              ? ` • TG Env: ${op.telegram_user_id_env} (${op.telegram_configured ? 'LINKED' : 'UNSET'})`
-                              : op.telegram_user_id
-                                ? ` • TG ID: ${op.telegram_user_id}`
-                                : ''}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
+                <div>
                     <div style={{ fontSize: '0.72rem', color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700, marginBottom: '6px' }}>
                       Webhooks &amp; External Clients ({identitiesConfig.webhooks.length + identitiesConfig.external_clients.length})
                     </div>
@@ -1556,7 +1627,6 @@ export const ConfigEditor: React.FC = () => {
                     </div>
                   </div>
                 </div>
-              </div>
             )}
 
             {/* SHA-256 Digest Sync & Operator-Gated Drift Control */}
@@ -1570,32 +1640,34 @@ export const ConfigEditor: React.FC = () => {
                     Detects drift without silently overwriting; approve pending drift or trigger manual/force rebuild.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setDriftBusy('check');
-                    try {
-                      const chk = await checkDrift();
-                      const updated = await getDriftStatus();
-                      setDriftStatus(updated);
-                      const hasPending = Boolean(updated?.pending?.topology || updated?.pending?.runbooks);
-                      setDriftNotice(
-                        hasPending
-                          ? 'Drift check completed: pending drift staged for review.'
-                          : `Drift check completed: topology & runbooks are in sync (${chk?.checked?.join(', ') || 'verified'}).`
-                      );
-                    } catch (err: any) {
-                      setDriftNotice(err.message || 'Drift check failed', true);
-                    } finally {
-                      setDriftBusy(null);
-                    }
-                  }}
-                  disabled={driftBusy !== null}
-                  className="btn btn-sm btn-secondary"
-                >
-                  <RefreshCw size={13} />
-                  <span>{driftBusy === 'check' ? 'Checking...' : 'Check Drift'}</span>
-                </button>
+                {canWriteConfig && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setDriftBusy('check');
+                      try {
+                        const chk = await checkDrift();
+                        const updated = await getDriftStatus();
+                        setDriftStatus(updated);
+                        const hasPending = Boolean(updated?.pending?.topology || updated?.pending?.runbooks);
+                        setDriftNotice(
+                          hasPending
+                            ? 'Drift check completed: pending drift staged for review.'
+                            : `Drift check completed: topology & runbooks are in sync (${chk?.checked?.join(', ') || 'verified'}).`
+                        );
+                      } catch (err: any) {
+                        setDriftNotice(err.message || 'Drift check failed', true);
+                      } finally {
+                        setDriftBusy(null);
+                      }
+                    }}
+                    disabled={driftBusy !== null}
+                    className="btn btn-sm btn-secondary"
+                  >
+                    <RefreshCw size={13} />
+                    <span>{driftBusy === 'check' ? 'Checking...' : 'Check Drift'}</span>
+                  </button>
+                )}
               </div>
 
               {driftFeedback && (
@@ -1635,99 +1707,103 @@ export const ConfigEditor: React.FC = () => {
                       {pending && (
                         <div style={{ padding: '8px', borderRadius: '4px', backgroundColor: 'rgba(245, 158, 11, 0.1)', marginBottom: '8px', color: '#fde68a', fontSize: '0.72rem' }}>
                           Pending: <code className="mono">{(pending.old_sha || 'none').slice(0, 10)} → {pending.new_sha.slice(0, 10)}</code>
-                          <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setDriftBusy(`${targetKey}-approve`);
-                                try {
-                                  const r = await approveDrift(targetKey);
-                                  setDriftStatus(await getDriftStatus());
-                                  setDriftNotice(
-                                    `Approved ${targetKey} drift sync (v${r.version ?? 1}, sha ${(r.sha256 || '').slice(0, 10) || 'updated'}).`
-                                  );
-                                } catch (err: any) {
-                                  const refreshed = await getDriftStatus().catch(() => null);
-                                  if (refreshed) setDriftStatus(refreshed);
-                                  setDriftNotice(err.message || 'Approve failed', true);
-                                } finally {
-                                  setDriftBusy(null);
-                                }
-                              }}
-                              disabled={driftBusy !== null}
-                              className="btn btn-sm btn-success"
-                            >
-                              {driftBusy === `${targetKey}-approve` ? 'Approving...' : 'Approve Drift'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setDriftBusy(`${targetKey}-reject`);
-                                try {
-                                  await rejectDrift(targetKey);
-                                  setDriftStatus(await getDriftStatus());
-                                  setDriftNotice(`Dismissed pending drift for ${targetKey}.`);
-                                } catch (err: any) {
-                                  const refreshed = await getDriftStatus().catch(() => null);
-                                  if (refreshed) setDriftStatus(refreshed);
-                                  setDriftNotice(err.message || 'Reject failed', true);
-                                } finally {
-                                  setDriftBusy(null);
-                                }
-                              }}
-                              disabled={driftBusy !== null}
-                              className="btn btn-sm btn-danger"
-                            >
-                              {driftBusy === `${targetKey}-reject` ? 'Rejecting...' : 'Reject'}
-                            </button>
-                          </div>
+                          {canWriteConfig && (
+                            <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setDriftBusy(`${targetKey}-approve`);
+                                  try {
+                                    const r = await approveDrift(targetKey);
+                                    setDriftStatus(await getDriftStatus());
+                                    setDriftNotice(
+                                      `Approved ${targetKey} drift sync (v${r.version ?? 1}, sha ${(r.sha256 || '').slice(0, 10) || 'updated'}).`
+                                    );
+                                  } catch (err: any) {
+                                    const refreshed = await getDriftStatus().catch(() => null);
+                                    if (refreshed) setDriftStatus(refreshed);
+                                    setDriftNotice(err.message || 'Approve failed', true);
+                                  } finally {
+                                    setDriftBusy(null);
+                                  }
+                                }}
+                                disabled={driftBusy !== null}
+                                className="btn btn-sm btn-success"
+                              >
+                                {driftBusy === `${targetKey}-approve` ? 'Approving...' : 'Approve Drift'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setDriftBusy(`${targetKey}-reject`);
+                                  try {
+                                    await rejectDrift(targetKey);
+                                    setDriftStatus(await getDriftStatus());
+                                    setDriftNotice(`Dismissed pending drift for ${targetKey}.`);
+                                  } catch (err: any) {
+                                    const refreshed = await getDriftStatus().catch(() => null);
+                                    if (refreshed) setDriftStatus(refreshed);
+                                    setDriftNotice(err.message || 'Reject failed', true);
+                                  } finally {
+                                    setDriftBusy(null);
+                                  }
+                                }}
+                                disabled={driftBusy !== null}
+                                className="btn btn-sm btn-danger"
+                              >
+                                {driftBusy === `${targetKey}-reject` ? 'Rejecting...' : 'Reject'}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
 
-                      <div style={{ display: 'flex', gap: '8px' }}>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            setDriftBusy(`${targetKey}-sync`);
-                            try {
-                              const r = await syncDriftTarget(targetKey, false);
-                              setDriftStatus(await getDriftStatus());
-                              const syncLabel = r.status || (r.changed ? 'synced' : 'unchanged');
-                              const shaShort = r.sha256 ? r.sha256.slice(0, 10) : 'n/a';
-                              setDriftNotice(`${targetKey} sync: ${syncLabel} (v${r.version ?? 1}, sha ${shaShort}).`);
-                            } catch (err: any) {
-                              setDriftNotice(err.message || 'Sync failed', true);
-                            } finally {
-                              setDriftBusy(null);
-                            }
-                          }}
-                          disabled={driftBusy !== null}
-                          className="btn btn-sm btn-secondary"
-                        >
-                          {driftBusy === `${targetKey}-sync` ? 'Syncing...' : 'Manual Sync'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            setDriftBusy(`${targetKey}-force`);
-                            try {
-                              const r = await syncDriftTarget(targetKey, true);
-                              setDriftStatus(await getDriftStatus());
-                              const shaShort = r.sha256 ? r.sha256.slice(0, 10) : 'n/a';
-                              setDriftNotice(`${targetKey} force rebuilt (v${r.version ?? 1}, sha ${shaShort}).`);
-                            } catch (err: any) {
-                              setDriftNotice(err.message || 'Force rebuild failed', true);
-                            } finally {
-                              setDriftBusy(null);
-                            }
-                          }}
-                          disabled={driftBusy !== null}
-                          className="btn btn-sm btn-ghost"
-                          style={{ border: '1px solid var(--border-subtle)' }}
-                        >
-                          {driftBusy === `${targetKey}-force` ? 'Rebuilding...' : 'Force Rebuild'}
-                        </button>
-                      </div>
+                      {canWriteConfig && (
+                        <div style={{ display: 'flex', gap: '8px' }}>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setDriftBusy(`${targetKey}-sync`);
+                              try {
+                                const r = await syncDriftTarget(targetKey, false);
+                                setDriftStatus(await getDriftStatus());
+                                const syncLabel = r.status || (r.changed ? 'synced' : 'unchanged');
+                                const shaShort = r.sha256 ? r.sha256.slice(0, 10) : 'n/a';
+                                setDriftNotice(`${targetKey} sync: ${syncLabel} (v${r.version ?? 1}, sha ${shaShort}).`);
+                              } catch (err: any) {
+                                setDriftNotice(err.message || 'Sync failed', true);
+                              } finally {
+                                setDriftBusy(null);
+                              }
+                            }}
+                            disabled={driftBusy !== null}
+                            className="btn btn-sm btn-secondary"
+                          >
+                            {driftBusy === `${targetKey}-sync` ? 'Syncing...' : 'Manual Sync'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setDriftBusy(`${targetKey}-force`);
+                              try {
+                                const r = await syncDriftTarget(targetKey, true);
+                                setDriftStatus(await getDriftStatus());
+                                const shaShort = r.sha256 ? r.sha256.slice(0, 10) : 'n/a';
+                                setDriftNotice(`${targetKey} force rebuilt (v${r.version ?? 1}, sha ${shaShort}).`);
+                              } catch (err: any) {
+                                setDriftNotice(err.message || 'Force rebuild failed', true);
+                              } finally {
+                                setDriftBusy(null);
+                              }
+                            }}
+                            disabled={driftBusy !== null}
+                            className="btn btn-sm btn-ghost"
+                            style={{ border: '1px solid var(--border-subtle)' }}
+                          >
+                            {driftBusy === `${targetKey}-force` ? 'Rebuilding...' : 'Force Rebuild'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1739,7 +1815,7 @@ export const ConfigEditor: React.FC = () => {
         {/* =================================================================== */}
         {/* TAB 5: LLM PROVIDER KEYS & ENDPOINTS */}
         {/* =================================================================== */}
-        {activeTab === 'providers' && (
+        {activeTab === 'providers' && canReadProviders && (
           <div>
             <div style={{ marginBottom: '20px' }}>
               <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: '#f8fafc', marginBottom: '6px' }}>

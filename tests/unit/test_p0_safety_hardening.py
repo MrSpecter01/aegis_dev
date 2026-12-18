@@ -557,6 +557,8 @@ def test_validate_production_secrets_rejects_dev_defaults(monkeypatch):
         validate_production_secrets(type("Cfg", (), {"system": cfg})())
 
     cfg.system.api_key = "strong-prod-key-999"
+    monkeypatch.setenv("REDIS_PASSWORD", "strong-prod-redis-pw")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
     validate_production_secrets(type("Cfg", (), {"system": cfg})())
 
 

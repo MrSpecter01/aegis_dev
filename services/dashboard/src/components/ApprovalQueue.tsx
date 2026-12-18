@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { ActionRecord, IncidentState } from '../types';
+import { ActionRecord, AuthPrincipal, IncidentState } from '../types';
 import { AlertTriangle, CheckCircle, XCircle, Compass, Clock } from './Icons';
+import { hasScope } from '../utils/permissions';
 
 interface ApprovalQueueProps {
   actionRecord: ActionRecord | null;
   incidentState?: IncidentState;
+  currentUser?: AuthPrincipal | null;
   onApprove: (actionId: string, reason?: string) => Promise<void>;
   onDeny: (actionId: string, reason?: string) => Promise<void>;
   onSteer: (actionId: string, instruction: string) => Promise<void>;
@@ -15,6 +17,7 @@ interface ApprovalQueueProps {
 export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({
   actionRecord,
   incidentState,
+  currentUser,
   onApprove,
   onDeny,
   onSteer,
@@ -23,6 +26,7 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({
   const [modalMode, setModalMode] = useState<'approve' | 'deny' | 'steer' | null>(null);
   const [reasonInput, setReasonInput] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [timeLeft, setTimeLeft] = useState<number | null>(null);
 
   useEffect(() => {
@@ -49,12 +53,16 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({
   const isPending = status === 'pending';
   const isTerminalOrReporting =
     incidentState === 'CLOSED' || incidentState === 'RESOLVED' || incidentState === 'REPORTING';
-  const canApprove = !isTerminalOrReporting && isPending && incidentState === 'AWAITING_APPROVAL';
+  const hasDecideScope = hasScope(currentUser, 'approvals:decide');
+  const hasWriteScope = hasScope(currentUser, 'incidents:write');
+  const canApprove = hasDecideScope && !isTerminalOrReporting && isPending && incidentState === 'AWAITING_APPROVAL';
   const canSteer =
+    hasWriteScope &&
     !isTerminalOrReporting &&
     isPending &&
     (incidentState === 'AWAITING_APPROVAL' || incidentState === 'ESCALATED');
   const canDeny =
+    hasDecideScope &&
     !isTerminalOrReporting &&
     ((isPending && incidentState === 'AWAITING_APPROVAL') ||
       (status === 'approved' && (incidentState === 'AWAITING_APPROVAL' || incidentState === 'EXECUTING')));
@@ -62,6 +70,7 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({
   const handleConfirm = async () => {
     if (!modalMode) return;
     setActionLoading(true);
+    setActionError(null);
     try {
       if (modalMode === 'approve') {
         await onApprove(action_id, reasonInput);
@@ -72,6 +81,9 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({
       }
       setModalMode(null);
       setReasonInput('');
+    } catch (err: any) {
+      setActionError(err.message || 'Operation failed');
+      setModalMode(null);
     } finally {
       setActionLoading(false);
     }
@@ -267,6 +279,12 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({
           </pre>
         </div>
       </div>
+
+      {actionError && (
+        <div style={{ marginBottom: '12px', padding: '8px 12px', borderRadius: '6px', backgroundColor: 'rgba(244, 63, 94, 0.14)', border: '1px solid rgba(244, 63, 94, 0.35)', color: '#fda4af', fontSize: '0.8rem' }}>
+          {actionError}
+        </div>
+      )}
 
       {/* Operator Action Buttons — gated strictly by incident state and action status */}
       {(canApprove || canSteer || canDeny) && (

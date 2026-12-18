@@ -6,22 +6,24 @@ services:
     volumes:
       - ./prometheus/k8s_token:/etc/prometheus/k8s_token:ro
     networks:
-      - default
+      - aegis-internal
       - kind
 
   alertmanager:
     networks:
-      - default
+      - aegis-internal
       - kind
 
   aegis-api:
     networks:
-      - default
+      - aegis-edge
+      - aegis-internal
       - kind
 
   aegis-mcp:
     networks:
-      - default
+      - aegis-edge
+      - aegis-internal
       - kind
 
 networks:

@@ -7,30 +7,10 @@ import os
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 from pydantic import BaseModel, Field
 
+from shared.auth.iam_store import IAMStore, ROLE_DEFAULT_SCOPES
 from shared.config.schemas import IdentitiesConfig, OperatorIdentityConfig
 
 logger = logging.getLogger("aegis.auth")
-
-ROLE_DEFAULT_SCOPES: Dict[str, List[str]] = {
-    "admin": ["*"],
-    "operator": [
-        "incidents:read",
-        "incidents:write",
-        "approvals:decide",
-        "system:read",
-        "system:halt",
-        "topology:read",
-        "config:read",
-        "audit:read",
-    ],
-    "viewer": [
-        "incidents:read",
-        "system:read",
-        "topology:read",
-        "config:read",
-        "audit:read",
-    ],
-}
 
 
 def build_auth_headers(
@@ -240,14 +220,25 @@ class IdentityRegistry:
             telegram_configured_ids=telegram_configured_ids,
         )
 
-    def authenticate_api_key(self, token: Optional[str]) -> Optional[AuthPrincipal]:
-        """Validate an API key against registered external identities using constant-time comparison."""
+    def authenticate_api_key(
+        self,
+        token: Optional[str],
+        db: Any = None,
+        redis_client: Any = None,
+    ) -> Optional[AuthPrincipal]:
+        """Validate an API key against static bootstrap keys, then DurableDB runtime IAM keys."""
         cleaned = str(token or "").strip()
         if not cleaned:
             return None
         for secret, principal in self._key_records:
             if hmac.compare_digest(cleaned, secret):
                 return principal
+        store_target = db if db is not None else redis_client
+        if store_target is not None and hasattr(store_target, "fetchone"):
+            try:
+                return IAMStore(store_target).authenticate_key(cleaned)
+            except Exception as exc:
+                logger.warning("Runtime IAM key lookup failed: %s", exc)
         return None
 
     def authenticate_internal_service(self, service_name: Optional[str]) -> Optional[AuthPrincipal]:
@@ -288,6 +279,8 @@ class IdentityRegistry:
         telegram_user_id: Optional[str],
         telegram_username: Optional[str] = None,
         telegram_full_name: Optional[str] = None,
+        db: Any = None,
+        redis_client: Any = None,
     ) -> Tuple[str, Dict[str, Any]]:
         """Resolve a Telegram sender to an Aegis operator username, handle, full name, or user-ID label."""
         tid = str(telegram_user_id).strip() if telegram_user_id is not None else ""
@@ -315,6 +308,25 @@ class IdentityRegistry:
             if t_full:
                 meta["telegram_full_name"] = t_full
             return op.username, meta
+
+        store_target = db if db is not None else redis_client
+        if tid and store_target is not None and hasattr(store_target, "fetchone"):
+            try:
+                rt_principal = IAMStore(store_target).find_user_by_telegram_id(tid)
+                if rt_principal is not None:
+                    meta = {
+                        "operator_id": rt_principal.id,
+                        "display_name": rt_principal.display_name or rt_principal.username,
+                        "telegram_user_id": tid,
+                        "mapped": True,
+                    }
+                    if t_user:
+                        meta["telegram_username"] = t_user
+                    if t_full:
+                        meta["telegram_full_name"] = t_full
+                    return rt_principal.username, meta
+            except Exception as exc:
+                logger.warning("Runtime IAM Telegram lookup failed: %s", exc)
 
         if t_user:
             meta = {"telegram_username": t_user, "mapped": False}

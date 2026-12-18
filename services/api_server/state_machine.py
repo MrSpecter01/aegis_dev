@@ -92,6 +92,16 @@ class IncidentMachine:
         except AttributeError:
             raise ValueError(f"Invalid event {event} for state {self.state}")
 
+    def _is_demo_incident(self) -> bool:
+        """Return True if this incident is an isolated sandbox demo incident."""
+        if str(self.incident_id).startswith("demo-"):
+            return True
+        if self.redis_client:
+            data = get_incident(self.redis_client, self.incident_id)
+            if isinstance(data, dict) and data.get("is_demo"):
+                return True
+        return False
+
     def _on_enter_state(self):
         to_state = IncidentState(self.state)
         from_state = IncidentState(self._from_state)
@@ -114,9 +124,13 @@ class IncidentMachine:
             if isinstance(self.redis_client, redis.Redis):
                 update_incident_state(self.redis_client, self.incident_id, to_state.value, from_state=from_state.value)
             
+            is_demo = self._is_demo_incident()
+
             # Dispatch to streams
             if to_state == IncidentState.TRIAGE:
-                if isinstance(self.redis_client, redis.Redis):
+                if is_demo:
+                    logger.info("Demo incident %s transitioned to %s (sandboxed: skipped worker dispatch)", self.incident_id, to_state.value)
+                elif isinstance(self.redis_client, redis.Redis):
                     job_payload = {"incident_id": self.incident_id}
                     try:
                         raw_grp = self.redis_client.get(f"incident:{self.incident_id}:alert_group")
@@ -136,7 +150,9 @@ class IncidentMachine:
             elif to_state in (IncidentState.REMEDIATION, IncidentState.EXECUTING):
                 # When transitioning to REMEDIATION via pre_exec_replan, the Phase 2 worker
                 # is already actively executing the replan in-memory. Suppress duplicate stream dispatch.
-                if to_state == IncidentState.REMEDIATION and self._current_event == "pre_exec_replan":
+                if is_demo:
+                    logger.info("Demo incident %s transitioned to %s (sandboxed: skipped worker dispatch)", self.incident_id, to_state.value)
+                elif to_state == IncidentState.REMEDIATION and self._current_event == "pre_exec_replan":
                     logger.info("Incident %s transitioned to REMEDIATION via pre_exec_replan; suppressing duplicate stream job", self.incident_id)
                 elif isinstance(self.redis_client, redis.Redis):
                     job_payload = {"incident_id": self.incident_id}
@@ -146,7 +162,9 @@ class IncidentMachine:
                             job_payload["action_id"] = str(self._current_metadata["action_id"])
                     self.redis_client.xadd("stream:phase2:jobs", job_payload)
             elif to_state == IncidentState.REPORTING:
-                if isinstance(self.redis_client, redis.Redis):
+                if is_demo:
+                    logger.info("Demo incident %s transitioned to %s (sandboxed: skipped worker dispatch)", self.incident_id, to_state.value)
+                elif isinstance(self.redis_client, redis.Redis):
                     self.redis_client.xadd("stream:phase3:jobs", {"incident_id": self.incident_id})
             elif to_state == IncidentState.STANDBY:
                 if isinstance(self.redis_client, redis.Redis):

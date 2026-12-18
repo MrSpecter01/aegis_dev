@@ -24,7 +24,8 @@ While the quick trial uses pre-seeded sample runbooks, prompts, and sample topol
 
 Copy `deploy/.env.example` to `deploy/.env` and `config/identities.yaml.example` to `config/identities.yaml`, then configure all credentials and personal identifiers strictly in `.env` (never in YAML files):
 
-- **Control Plane & Multi-Entity Auth (`config/identities.yaml` & `deploy/.env`):** Define RBAC roles and scopes for human operators, alert webhooks, and external API clients in `config/identities.yaml` referencing environment variables stored strictly in `deploy/.env` (such as `AEGIS_API_KEY`, `AEGIS_ADMIN_TELEGRAM_ID`, `AEGIS_ALERTMANAGER_API_KEY`, and per-operator `AEGIS_OPERATOR_*_KEY` / `AEGIS_OPERATOR_*_TELEGRAM_ID` values). `deploy/docker-compose.yml` mounts `deploy/.env` (and optional root `.env`) into `aegis-api` via `env_file`, so custom env-referenced identities activate automatically upon container start/recreate. Entries activate only when their referenced env var is populated. External API port `8080` enforces scoped API keys on every call, while internal Aegis services communicate over the Docker-only port `8081` using `X-Aegis-Service` tracking without requiring external API keys.
+- **Control Plane & Multi-Entity Auth (`config/identities.yaml`, Runtime IAM & `deploy/.env`):** Define bootstrap RBAC roles and scopes for human operators, alert webhooks, and external API clients in `config/identities.yaml` referencing environment variables stored strictly in `deploy/.env` (such as `AEGIS_API_KEY`, `AEGIS_ADMIN_TELEGRAM_ID`, `AEGIS_ALERTMANAGER_API_KEY`, and per-operator `AEGIS_OPERATOR_*_KEY` / `AEGIS_OPERATOR_*_TELEGRAM_ID` values). `deploy/docker-compose.yml` mounts `deploy/.env` into `aegis-api` via `env_file`. Runtime IAM users, one-time `aegis_rt_...` keys, and JIT TTL grants are stored durably in PostgreSQL via the **Users & Keys** tab (`/v1/iam/*`) with no restart required. External port `8080` enforces scoped API keys on every call, while internal Aegis services communicate over Docker-only port `8081` using `X-Aegis-Service`.
+- **Durable Storage & Hardened Redis (`deploy/.env`):** Configure `POSTGRES_PASSWORD` and `DATABASE_URL` (for PostgreSQL IAM & audit persistence) alongside `REDIS_PASSWORD` (for Redis AOF + per-service ACLs with `user default off` and dedicated `aegis_*` service users via `REDIS_USER`). Under `AEGIS_ENV=production`, `aegis-api` fails closed on startup unless both `DATABASE_URL` and Redis authentication (`REDIS_PASSWORD` or authenticated `REDIS_URL`) are configured.
 - **LLM & Embedding Access:** Set `GOOGLE_API_KEY`, `OPENAI_API_KEY`, or `OLLAMA_URL` (`http://host.docker.internal:11434` when using host Ollama, or `http://ollama:11434` with `--profile ollama`).
 - **Observability Targets & Outbound Auth:**
   - If using your **external** observability stack, leave `COMPOSE_PROFILES=""` (empty) in `deploy/.env` and set `PROMETHEUS_URL`, `LOKI_URL`, and `TEMPO_URL` to your cluster/monitoring URLs, plus optional outbound bearer/API-key env vars (`PROMETHEUS_API_KEY`, `LOKI_API_KEY`, `TEMPO_API_KEY`, `JAEGER_API_KEY`, `FLAGD_API_KEY`).
@@ -38,8 +39,8 @@ Copy `deploy/.env.example` to `deploy/.env` and `config/identities.yaml.example`
    Update `mcp_endpoints` and `convergence.queries` in `config/system.yaml` so PromQL golden-signal expressions match the metric names and labels emitted by your target services, and verify all MCP server entries in `config/mcp.yaml`.
 2. **Configure Safety Action Gateway Boundaries (`config/sag_policies.yaml`):**
    Update `allowed_namespaces` (top-level and per-tool) to list only your target namespaces. Review `max_replicas`, `max_cpu_increase_ratio`, `max_memory_increase_ratio`, `cooldowns`, `confidence_thresholds`, and `approval_matrix` timeouts.
-3. **Configure Multi-Entity Identities & RBAC (`config/identities.yaml`, *optional*):**
-   Copy `config/identities.yaml.example` to `config/identities.yaml` to register per-operator roles (`admin`, `operator`, `viewer`), Alertmanager webhooks (`alerts:ingest`), and external clients via `api_key_env` and `telegram_user_id_env` references pointing to `deploy/.env` (see [Section 5.4](#54-multi-entity-rbac--identity-registry-configidentitiesyaml)).
+3. **Configure Multi-Entity Identities & RBAC (`config/identities.yaml` & Runtime IAM, *optional*):**
+   Copy `config/identities.yaml.example` to `config/identities.yaml` for bootstrap roles (`admin`, `operator`, `viewer`), webhooks (`alerts:ingest`), and external clients via `deploy/.env`, and manage runtime users/keys in PostgreSQL via the **Users & Keys** tab (see [Section 5.4](#54-multi-entity-rbac-runtime-iam--demo-sandbox)).
 4. **Route Firing Alerts to Aegis:**
    Configure Alertmanager (either your existing cluster Alertmanager or `deploy/alertmanager/alertmanager.yml`) to dispatch firing alert webhooks to `POST http://<aegis-host>:8080/v1/alerts/ingest` with the `X-API-Key` header. Ensure alert labels include `service`, `namespace`, and `severity`.
 5. **Author Domain Runbooks & Invariants (`seed/runbooks/`):**
@@ -48,7 +49,7 @@ Copy `deploy/.env.example` to `deploy/.env` and `config/identities.yaml.example`
    ```bash
    docker compose -f "deploy/docker-compose.yml" build aegis-base
    docker compose -f "deploy/docker-compose.yml" up -d --build
-   # Wait until `docker ps` shows aegis-api, aegis-redis, aegis-qdrant, and aegis-mcp as (healthy) before running exec commands (first build/boot can take a few minutes)
+   # Wait until `docker ps` shows aegis-api, aegis-postgres, aegis-redis, aegis-qdrant, and aegis-mcp as (healthy) before running exec commands (first build/boot can take a few minutes)
 
    docker exec aegis-api aegis init --helm-dir /app/charts/<your-chart> --namespace <target-ns>
    # Expected: topology nodes/edges initialized and SHA-256 digest saved
@@ -187,6 +188,26 @@ By default, `ledger.archive.backend` is `"local"` (`LocalWormArchiver`), which w
    COMPOSE_PROFILES=worm docker compose -f deploy/docker-compose.yml up -d minio
    ```
    Create a bucket with Object Lock enabled (e.g. `mc mb --with-lock local/aegis-worm-audit`), then set `endpoint_url: "http://127.0.0.1:9099"` (or `http://minio:9000` inside Compose).
+5. **Least-Privilege IAM Policy & Retention Verification:**
+   - Apply [`deploy/iam/s3-worm-policy.json`](../deploy/iam/s3-worm-policy.json) to the archival writer identity (`mc admin policy create local aegis-worm-writer deploy/iam/s3-worm-policy.json` on MinIO, or as an AWS IAM policy). It grants `PutObject`/`PutObjectRetention`/`GetObject` and explicitly denies `DeleteObject`, `DeleteObjectVersion`, `BypassGovernanceRetention`, and `PutBucketObjectLockConfiguration`.
+   - In `AEGIS_ENV=production`, `S3ObjectLockArchiver` enables `verify_bucket_on_export=True` by default to fail closed if Object Lock or Versioning is not enabled on the target bucket.
+   - Run the local MinIO integration test against a live container:
+     ```bash
+     AEGIS_S3_INTEGRATION_ENDPOINT=http://127.0.0.1:9099 \
+     AEGIS_S3_INTEGRATION_BUCKET=aegis-worm-it \
+     uv run pytest tests/integration/test_r5_s3_object_lock_integration.py -v
+     ```
+6. **Archive Verification & Incident Recovery:**
+   - To verify an archived incident bundle's SHA-256 hash chain, `bundle_sha256` digest, and HMAC signature from S3/MinIO:
+     ```python
+     from shared.config.loader import load_system_config
+     from shared.ledger.archive import build_archiver
+
+     archiver = build_archiver(load_system_config().ledger.archive)
+     ok, errors = archiver.verify("inc-YYYYMMDD-0001")
+     assert ok, errors
+     ```
+   - Inspect per-object retention directly on MinIO with `mc retention info local/aegis-worm-audit/aegis-ledger-archive/<incident_id>/manifest.json`. If an export failed mid-flight leaving an unmanifested `ledger_full.json`, inspect `incident:<id>:archive_status` in Redis and export using a dedicated recovery prefix or new incident archive revision rather than deleting locked objects.
 
 ---
 
@@ -353,20 +374,24 @@ All LLM-generated parameters are treated as untrusted input and validated both i
    - Per-tool `cooldowns` in `config/sag_policies.yaml` throttle repeated mutations.
 5. **Approval Timeouts (`approval_matrix`):** `P1` and `P2` default to `900s` timeout and auto-escalate (`default_on_timeout: escalate`); `P3` and `P4` have configurable `auto_approve_pre_approved` rules for pre-approved policies.
 
-### 5.4 Multi-Entity RBAC & Identity Registry (`config/identities.yaml`)
+### 5.4 Multi-Entity RBAC, Runtime IAM & Demo Sandbox
 
-Copy `config/identities.yaml.example` to `config/identities.yaml` to move beyond a single shared `AEGIS_API_KEY` and enforce scoped access across multiple identities (`shared/auth/registry.py`):
+Copy `config/identities.yaml.example` to `config/identities.yaml` for static bootstrap identities, and use the Dashboard **Users & Keys** tab (`/v1/iam/*`) for runtime user and key lifecycle management (`shared/auth/registry.py`, `shared/auth/iam_store.py`):
 
 - **Supported Entity Types:**
   - `operators`: Human engineers with `role` set to `admin`, `operator`, or `viewer`, individual API keys (`api_key_env`), and optional Telegram bindings (`telegram_user_id_env`).
   - `webhooks`: Alert ingestion sources (e.g., Alertmanager) scoped strictly to `alerts:ingest`.
   - `external_clients`: Third-party integrations restricted to explicit read scopes (e.g., `incidents:read`, `system:read`).
   - `internal_services`: Trusted container-to-container callers (e.g., `phase1-worker`, `phase2-worker`, `phase3-worker`, `aegis-telegram-bot`, `aegis-mcp`, `aegis-topology-mcp`, `aegis-api`, `aegis-cli`).
+- **Runtime IAM (`aegis-postgres`, no restart required):**
+  - Admins create/disable/delete runtime users, bind/update Telegram user IDs, mint and immediately revoke SHA-256 hashed `aegis_rt_...` API keys (plaintext shown once at creation), and manage permanent `extra_scopes` / `revoked_scopes` or time-bound JIT `temp_grants` (with TTL in minutes and audit reason) from **Users & Keys** or `/v1/iam/*`.
 - **Default Role Scopes (`ROLE_DEFAULT_SCOPES`):**
-  - `admin`: `["*"]` (full control, including configuration mutations).
-  - `operator`: `incidents:read`, `incidents:write`, `approvals:decide`, `system:read`, `system:halt`, `topology:read`, `config:read`, `audit:read`.
-  - `viewer`: `incidents:read`, `system:read`, `topology:read`, `config:read`, `audit:read`.
-- **Secrets & Activation Invariant:** Never store raw API keys or personal Telegram user IDs inside `config/identities.yaml`. Reference environment variable names via `api_key_env` and `telegram_user_id_env` and store actual values in `deploy/.env`. An identity entry becomes active only when its referenced environment variable is set (if `config/identities.yaml` is absent, Aegis falls back to legacy `AEGIS_API_KEY` authentication).
+  - `admin`: `["*"]` (full control, including IAM, provider keys, and config mutations).
+  - `operator`: `incidents:read`, `incidents:write`, `incidents:demo`, `approvals:decide`, `system:read`, `system:halt`, `topology:read`, `config:read`, `config:read_deep`, `audit:read`.
+  - `viewer`: `incidents:read`, `system:read`, `topology:read`, `config:read`, `audit:read` — `GET /v1/config*` returns high-level redacted summaries (`redacted: true`) without deep policies, provider keys, endpoints, or infrastructure secrets.
+- **Sandboxed Demo Incidents (`POST /v1/system/demo-incident`, requires `incidents:demo`):**
+  - Seeds an isolated `demo-YYYYMMDD-NNNN` incident (`is_demo: true`, namespace `demo-sandbox`, service `demo-checkout-service`) so operators or authorized viewers can rehearse Dashboard/Telegram HITL approvals without ever dispatching jobs to `stream:phase1/2/3:jobs` or mutating real cluster workloads.
+- **Secrets & Activation Invariant:** Never store raw API keys or personal Telegram user IDs inside `config/identities.yaml`. Reference environment variable names via `api_key_env` and `telegram_user_id_env` and store actual values in `deploy/.env`. An identity entry becomes active only when its referenced environment variable is set (if `config/identities.yaml` is absent, Aegis falls back to legacy `AEGIS_API_KEY` + runtime PostgreSQL IAM).
 
 ### 5.5 To Customize MCP Tools, Transports, Auth & Observability Backends
 
@@ -429,12 +454,13 @@ Aegis connects to both bundled MCP servers and third-party/external MCP tools vi
 
 ### 6.2 Operational Dashboard (`http://localhost:3000`)
 
-Log in with your personal Operator API key (or default admin `AEGIS_API_KEY`; verified via `GET /v1/auth/me` and stored in `sessionStorage`). The Control Plane binds every mutation's `actor` / `decided_by` authoritatively to the authenticated username and records `key_id` + inbound/outbound interactions in Redis (`stream:audit:interactions`, inspectable at `GET /v1/audit/interactions`). Key views include:
-- **Incidents View:** Filter by state, severity, service, search query, or datetime window; sort columns; trigger quick `Deny`/`Drop` or `+ Demo Incident`.
-- **Incident Detail View:** State progression stepper, Approval Queue (with Approve/Deny/Steer modals, matched-height Remediation Proposal & Tool Parameter Payload cards, re-approval for denied proposals, and late-denial support; non-actionable controls such as `Deny` are automatically hidden in terminal/non-actionable states like `CLOSED` or `ESCALATED`), Findings & Ledger timeline with JSON inspection, `report.md` viewer, and Lifecycle Controls (`Standby / Pause`, `Resume`, `Steer`, `Force Escalate`, `Drop Issue`, `Manual Close`).
+Log in with your personal Operator/Viewer API key, runtime `aegis_rt_...` key, or default admin `AEGIS_API_KEY` (verified via `GET /v1/auth/me` and stored in `sessionStorage`). The Control Plane binds every mutation's `actor` / `decided_by` authoritatively to the authenticated username and persists `key_id` + inbound/outbound interactions in PostgreSQL `audit_interactions` (with Redis Stream fallback, inspectable at `GET /v1/audit/interactions`). Controls are role-gated across all views (unauthorized actions are hidden or disabled, deep configs are redacted for viewers, and scoped `403` errors surface cleanly without logging the user out):
+- **Incidents View:** Filter by state, severity, service, search query, or datetime window; sort columns; trigger quick `Deny`/`Drop` (`incidents:write`) or `+ Demo Incident` (`incidents:demo`, isolated in `demo-sandbox`).
+- **Incident Detail View:** State progression stepper, Approval Queue (`approvals:decide` for Approve/Deny/Steer modals, matched-height Remediation Proposal & Tool Parameter Payload cards, re-approval for denied proposals, and late-denial support; non-actionable controls such as `Deny` are hidden in terminal states), Findings & Ledger timeline with JSON inspection, `report.md` viewer, and Lifecycle Controls (`incidents:write` / `incidents:transition`).
 - **Topology Tab:** Interactive service dependency graph highlighting active incident blast radius.
-- **System Halt Toggle:** Header switch triggering fleet-wide emergency standby and displaying a persistent alert banner.
-- **Config Tab:** Inspect and edit LLM routing, provider keys (masked on read), SAG policies, MCP servers, and system settings with an **"Old → New" diff confirmation modal** and 1-click version rollback. Under **System**, view the **Identities & Scoped Access** summary (`Key Env`, `TG Env: ... (LINKED / UNSET)`, webhooks, external clients, internal port `8081` services) and the **Topology & Runbook Digest Versioning (SHA-256)** panel (`Check Drift`, `Approve Drift`, `Reject`, `Manual Sync`, `Force Rebuild` with inline feedback).
+- **Users & Keys Tab *(Admin only)*:** Manage PostgreSQL-backed runtime users, Telegram IDs, one-time API key issuance/revocation, permanent scope overrides, and temporary JIT TTL grants without restarting `aegis-api`.
+- **System Halt Toggle (`system:halt`):** Header switch triggering fleet-wide emergency standby and displaying a persistent alert banner.
+- **Config Tab:** Inspect LLM routing, provider keys (`config:providers:read`, admin-only), SAG policies, MCP servers, and system settings; accounts with `config:write` get an **"Old → New" diff confirmation modal** and 1-click version rollback, while viewers see high-level redacted summaries only (`System Topology & Ingestion` is hidden unless `config:read_deep` is granted). Under **System**, deep viewers can inspect the **Durable Database (IAM & Audit)** health card, **Redis Hot State & Queue Store** AOF/ACL status, **Registered Identities** (webhooks, external clients, internal port `8081` services), and **Topology & Runbook Digest Versioning (SHA-256)** (`Check Drift`, `Approve Drift`, `Reject`, `Manual Sync`, `Force Rebuild`).
 
 ### 6.3 Config Versioning & Local Storage Security Risk
 

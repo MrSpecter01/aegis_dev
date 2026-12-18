@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Incident } from '../types';
+import { AuthPrincipal, Incident } from '../types';
 import { AlertTriangle, Pause, Play, CheckCircle, Compass, XCircle, StopCircle } from './Icons';
+import { hasScope } from '../utils/permissions';
 
 interface ActionControlsProps {
   incident: Incident;
+  currentUser?: AuthPrincipal | null;
   onPause: (reason: string) => Promise<void>;
   onResume: (instruction?: string) => Promise<void>;
   onEscalate: (reason: string) => Promise<void>;
@@ -17,6 +19,7 @@ interface ActionControlsProps {
 
 export const ActionControls: React.FC<ActionControlsProps> = ({
   incident,
+  currentUser,
   onPause,
   onResume,
   onEscalate,
@@ -30,12 +33,16 @@ export const ActionControls: React.FC<ActionControlsProps> = ({
   const [inputText, setInputText] = useState('');
   const [generateReport, setGenerateReport] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const canWriteIncident = hasScope(currentUser, 'incidents:write');
+  const canDecideApproval = hasScope(currentUser, 'approvals:decide');
 
   const isClosed = incident.state === 'CLOSED' || incident.state === 'RESOLVED';
-  if (isClosed) return null;
+  if (isClosed || (!canWriteIncident && !canDecideApproval)) return null;
 
   const isStandby = incident.state === 'STANDBY';
-  const canPause = [
+  const canPause = canWriteIncident && [
     'NEW',
     'GROUPING',
     'TRIAGE',
@@ -45,14 +52,15 @@ export const ActionControls: React.FC<ActionControlsProps> = ({
     'EXECUTING',
     'MONITORING',
   ].includes(incident.state);
-  const canResume = isStandby;
-  const canSteer = ['AWAITING_APPROVAL', 'ESCALATED', 'REMEDIATION', 'STANDBY'].includes(incident.state);
-  const canEscalate = incident.state !== 'ESCALATED' && incident.state !== 'REPORTING';
-  const canDeny = Boolean(onDeny) && (incident.state === 'AWAITING_APPROVAL' || incident.state === 'EXECUTING');
+  const canResume = canWriteIncident && isStandby;
+  const canSteer = canWriteIncident && ['AWAITING_APPROVAL', 'ESCALATED', 'REMEDIATION', 'STANDBY'].includes(incident.state);
+  const canEscalate = canWriteIncident && incident.state !== 'ESCALATED' && incident.state !== 'REPORTING';
+  const canDeny = canDecideApproval && Boolean(onDeny) && (incident.state === 'AWAITING_APPROVAL' || incident.state === 'EXECUTING');
 
   const handleAction = async () => {
     if (!modalAction) return;
     setSubmitting(true);
+    setActionError(null);
     try {
       if (modalAction === 'pause') {
         await onPause(inputText || 'Operator requested incident standby');
@@ -72,6 +80,9 @@ export const ActionControls: React.FC<ActionControlsProps> = ({
       setModalAction(null);
       setInputText('');
       setGenerateReport(false);
+    } catch (err: any) {
+      setActionError(err.message || 'Action failed');
+      setModalAction(null);
     } finally {
       setSubmitting(false);
     }
@@ -166,7 +177,7 @@ export const ActionControls: React.FC<ActionControlsProps> = ({
         )}
 
         {/* Drop Issue */}
-        {onDrop && (
+        {canWriteIncident && onDrop && (
           <button
             onClick={() => setModalAction('drop')}
             className="btn btn-sm"
@@ -187,16 +198,24 @@ export const ActionControls: React.FC<ActionControlsProps> = ({
         )}
 
         {/* Manual Close */}
-        <button
-          onClick={() => setModalAction('close')}
-          className="btn btn-sm btn-danger"
-          disabled={loading}
-          title="Manually close this incident"
-        >
-          <CheckCircle size={14} />
-          <span>Manual Close</span>
-        </button>
+        {canWriteIncident && (
+          <button
+            onClick={() => setModalAction('close')}
+            className="btn btn-sm btn-danger"
+            disabled={loading}
+            title="Manually close this incident"
+          >
+            <CheckCircle size={14} />
+            <span>Manual Close</span>
+          </button>
+        )}
       </div>
+
+      {actionError && (
+        <div style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', backgroundColor: 'rgba(244, 63, 94, 0.14)', border: '1px solid rgba(244, 63, 94, 0.35)', color: '#fda4af', fontSize: '0.8rem' }}>
+          {actionError}
+        </div>
+      )}
 
       {/* Action Modal */}
       {modalAction && createPortal(

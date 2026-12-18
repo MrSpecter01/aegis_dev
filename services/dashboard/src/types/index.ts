@@ -343,3 +343,49 @@ export interface IncidentReportResponse {
   message?: string;
 }
 
+export interface TempGrant {
+  scope: string;
+  expires_at: string;
+  granted_by?: string;
+  reason?: string;
+}
+
+export interface IAMKeyRecord {
+  key_id: string;
+  user_id: string;
+  label: string;
+  created_at: string;
+  revoked: boolean;
+  revoked_at?: string | null;
+}
+
+export interface IAMUserRecord {
+  id: string;
+  username: string;
+  display_name: string;
+  role: 'admin' | 'operator' | 'viewer';
+  enabled: boolean;
+  telegram_user_id?: string | null;
+  extra_scopes: string[];
+  revoked_scopes: string[];
+  temp_grants: TempGrant[];
+  effective_scopes: string[];
+  keys: IAMKeyRecord[];
+  created_at?: string;
+  updated_at?: string;
+  source?: 'runtime' | 'static';
+  key_configured?: boolean;
+  api_key_env?: string | null;
+}
+
+export interface IAMUsersResponse {
+  users: IAMUserRecord[];
+  static_users: IAMUserRecord[];
+}
+
+export interface IAMScopesResponse {
+  scopes: string[];
+  role_defaults: Record<string, string[]>;
+}
+
+

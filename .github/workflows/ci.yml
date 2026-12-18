@@ -13,6 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - run: cp config/identities.yaml.example config/identities.yaml
       - run: uv sync --python 3.12 --extra dev --frozen
       - run: uvx ruff check shared services scripts
@@ -26,6 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - run: cp config/identities.yaml.example config/identities.yaml
       - run: uv sync --python 3.12 --extra dev --frozen
       - run: uv run --no-sync pytest tests/unit -q
@@ -35,7 +39,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - run: uvx bandit -r shared services -ll --skip B104 -q
+      - run: uv export --frozen --no-hashes --no-emit-project -o /tmp/aegis-reqs.txt
+      - name: Dependency CVE audit (advisory)
+        continue-on-error: true
+        run: uvx pip-audit -r /tmp/aegis-reqs.txt --no-deps --disable-pip --desc
 
   compose-validate:
     runs-on: ubuntu-latest
@@ -63,7 +73,51 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - run: cp config/identities.yaml.example config/identities.yaml
       - run: uv sync --python 3.12 --extra dev --frozen
-      - run: uv run --no-sync pytest tests/integration/test_r4_real_redis_integration.py -v
+      - run: >-
+          uv run --no-sync pytest
+          tests/integration/test_r4_real_redis_integration.py
+          tests/integration/test_r5_real_redis_correlator.py
+          -v
 
+  s3-worm-integration:
+    runs-on: ubuntu-latest
+    env:
+      AEGIS_S3_INTEGRATION_ENDPOINT: http://127.0.0.1:9099
+      AEGIS_S3_INTEGRATION_BUCKET: aegis-worm-ci
+      AEGIS_S3_INTEGRATION_LOCK_MODE: GOVERNANCE
+      AWS_ACCESS_KEY_ID: aegis-minio
+      AWS_SECRET_ACCESS_KEY: aegis-minio-dev-secret
+      AWS_DEFAULT_REGION: us-east-1
+      AEGIS_API_KEY: ci-test-api-key
+      AEGIS_ALERTMANAGER_API_KEY: ci-test-alertmanager-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Start local MinIO Object Lock service
+        run: |
+          docker run -d --name aegis-minio \
+            -p 127.0.0.1:9099:9000 \
+            -e MINIO_ROOT_USER=aegis-minio \
+            -e MINIO_ROOT_PASSWORD=aegis-minio-dev-secret \
+            cgr.dev/chainguard/minio:latest server /data
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:9099/minio/health/live; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs aegis-minio || true
+          echo "MinIO did not become ready in time" >&2
+          exit 1
+      - run: cp config/identities.yaml.example config/identities.yaml
+      - run: uv sync --python 3.12 --extra dev --extra s3 --frozen
+      - run: uv run --no-sync pytest tests/integration/test_r5_s3_object_lock_integration.py -v
+      - name: Stop MinIO container
+        if: always()
+        run: docker rm -f aegis-minio || true

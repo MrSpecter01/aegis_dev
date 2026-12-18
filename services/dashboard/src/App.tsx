@@ -19,9 +19,11 @@ import { IncidentDetail } from './components/IncidentDetail';
 import { TopologyDiagram } from './components/TopologyDiagram';
 import { ConfigEditor } from './components/ConfigEditor';
 import { AuthModal } from './components/AuthModal';
+import { IamManager } from './components/IamManager';
+import { hasScope, isAdmin } from './utils/permissions';
 
 export const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'fleet' | 'topology' | 'config'>('fleet');
+  const [activeTab, setActiveTab] = useState<'fleet' | 'topology' | 'config' | 'iam'>('fleet');
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
@@ -33,6 +35,7 @@ export const App: React.FC = () => {
   const [emergencyModalOpen, setEmergencyModalOpen] = useState(false);
   const [emergencyReason, setEmergencyReason] = useState('');
   const [emergencySubmitting, setEmergencySubmitting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Auth failure hook
   useEffect(() => {
@@ -102,7 +105,7 @@ export const App: React.FC = () => {
       // Resume immediately
       resumeSystem(currentUser?.username)
         .then(() => fetchData())
-        .catch((err) => alert(`Failed to resume: ${err.message}`));
+        .catch((err) => setActionError(`Failed to resume: ${err.message}`));
     } else {
       // Open modal to enter reason
       setEmergencyModalOpen(true);
@@ -117,7 +120,7 @@ export const App: React.FC = () => {
       setEmergencyReason('');
       await fetchData();
     } catch (err: any) {
-      alert(`Failed to trigger emergency stop: ${err.message}`);
+      setActionError(`Failed to trigger emergency stop: ${err.message}`);
     } finally {
       setEmergencySubmitting(false);
     }
@@ -131,7 +134,7 @@ export const App: React.FC = () => {
         setSelectedIncidentId(res.incident_id);
       }
     } catch (err: any) {
-      alert(`Failed to seed demo incident: ${err.message}`);
+      setActionError(`Failed to seed demo incident: ${err.message}`);
     }
   };
 
@@ -176,13 +179,35 @@ export const App: React.FC = () => {
               <strong>FLEET-WIDE EMERGENCY HALT ACTIVE:</strong> Automated stream workers and phase loops are suspended. Mutating actions, approvals, and transitions are locked.
             </span>
           </div>
-          <button
-            onClick={handleToggleEmergencyHalt}
-            className="btn btn-sm btn-success"
-            style={{ padding: '4px 12px', fontSize: '0.75rem' }}
-          >
-            Resume Operations
-          </button>
+          {hasScope(currentUser, 'system:halt') && (
+            <button
+              onClick={handleToggleEmergencyHalt}
+              className="btn btn-sm btn-success"
+              style={{ padding: '4px 12px', fontSize: '0.75rem' }}
+            >
+              Resume Operations
+            </button>
+          )}
+        </div>
+      )}
+
+      {actionError && (
+        <div
+          style={{
+            margin: '0 24px 14px 24px',
+            padding: '10px 14px',
+            borderRadius: '8px',
+            backgroundColor: 'rgba(244, 63, 94, 0.14)',
+            border: '1px solid rgba(244, 63, 94, 0.4)',
+            color: '#fda4af',
+            fontSize: '0.82rem',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
+        >
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="btn btn-sm btn-ghost">Dismiss</button>
         </div>
       )}
 
@@ -193,6 +218,7 @@ export const App: React.FC = () => {
             incidentId={selectedIncidentId}
             onBack={() => setSelectedIncidentId(null)}
             isEmergencyHalted={Boolean(systemStatus?.paused)}
+            currentUser={currentUser}
           />
         ) : activeTab === 'fleet' ? (
           <IncidentList
@@ -210,8 +236,10 @@ export const App: React.FC = () => {
               }}
             />
           </div>
+        ) : activeTab === 'iam' && isAdmin(currentUser) ? (
+          <IamManager />
         ) : (
-          <ConfigEditor />
+          <ConfigEditor currentUser={currentUser} />
         )}
       </main>
 
@@ -283,6 +311,9 @@ export const App: React.FC = () => {
           setCurrentUser(user);
           setAuthModalOpen(false);
           setAuthReason(undefined);
+          if (!isAdmin(user) && activeTab === 'iam') {
+            setActiveTab('fleet');
+          }
           fetchData();
         }}
         reason={authReason}

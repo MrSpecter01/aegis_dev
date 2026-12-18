@@ -75,9 +75,21 @@ def create_incident(redis_client: Optional[redis.Redis], incident_id: str, alert
 def _normalize_incident_id(incident_id: str) -> str:
     """Normalize incident ID with flexible sequence padding (e.g. inc-20261021-004 -> inc-20261021-0004)."""
     parts = incident_id.split("-")
-    if len(parts) == 3 and parts[0] == "inc" and len(parts[1]) == 8 and parts[2].isdigit():
-        return f"inc-{parts[1]}-{int(parts[2]):04d}"
+    if len(parts) == 3 and parts[0] in ("inc", "demo") and len(parts[1]) == 8 and parts[2].isdigit():
+        return f"{parts[0]}-{parts[1]}-{int(parts[2]):04d}"
     return incident_id
+
+
+def _scan_incident_state_keys(redis_client: Any) -> List[Any]:
+    """Return deduplicated incident state keys across live (inc-) and demo (demo-) prefixes."""
+    seen: set[Any] = set()
+    keys: List[Any] = []
+    for pattern in ("incident:inc-*:state", "incident:demo-*:state"):
+        for key in redis_client.scan_iter(pattern):
+            if key not in seen:
+                seen.add(key)
+                keys.append(key)
+    return keys
 
 
 def check_report_exists(incident_id: str) -> bool:
@@ -108,7 +120,7 @@ def list_incidents(redis_client: Optional[redis.Redis], state_filter: Optional[s
         return []
     
     incidents = []
-    for key in redis_client.scan_iter("incident:inc-*:state"):
+    for key in _scan_incident_state_keys(redis_client):
         raw = redis_client.get(key)
         if raw:
             data = json.loads(raw)
@@ -271,7 +283,7 @@ def sweep_idle_incidents_once(
     archived: List[str] = []
 
     try:
-        keys = list(redis_client.scan_iter("incident:inc-*:state"))
+        keys = _scan_incident_state_keys(redis_client)
     except TypeError:
         return []
 

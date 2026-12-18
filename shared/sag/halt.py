@@ -115,10 +115,13 @@ async def set_global_halt_state(
     body["paused"] = bool(paused)
     encoded_input = json.dumps(body)
 
-    is_real = (
-        getattr(redis_client, "connection_pool", None) is not None
-        and type(redis_client).__module__.startswith("redis.")
-        and callable(getattr(redis_client, "eval", None))
+    from shared.redis_runtime import require_real_redis_in_production
+
+    is_real = require_real_redis_in_production(
+        redis_client,
+        "set_global_halt_state",
+        require_eval=True,
+        exc_cls=PermissionError,
     )
     if is_real:
         eval_fn = getattr(redis_client, "eval")

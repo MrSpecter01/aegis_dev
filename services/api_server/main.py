@@ -5,10 +5,12 @@ import os
 import signal
 import redis
 from typing import Any, Optional
+from urllib.parse import urlparse
 from fastapi import FastAPI
-from shared.audit.tracker import set_audit_redis_client
+from shared.audit.tracker import set_audit_db, set_audit_redis_client
 from shared.auth.registry import IdentityRegistry
 from shared.config.loader import ConfigManager
+from shared.db import build_durable_db
 
 logger = logging.getLogger("aegis.api_server")
 
@@ -16,6 +18,7 @@ from services.api_server.middleware import APIKeyMiddleware, PayloadSizeLimitMid
 from services.api_server.routers.incidents import router as incidents_router
 from services.api_server.routers.config_routes import router as config_router
 from services.api_server.routers.drift import router as drift_router
+from services.api_server.routers.iam import router as iam_router
 from services.api_server.routers.system import router as system_router
 from services.api_server.routers.topology import router as topology_router
 from services.api_server.topology.store import TopologyStore
@@ -28,6 +31,8 @@ async def lifespan(app: FastAPI):
     
     app.state.redis = redis.from_url(redis_url, decode_responses=False)
     set_audit_redis_client(app.state.redis)
+    app.state.db = build_durable_db()
+    set_audit_db(app.state.db)
     
     snapshot_path = "/data/topology_snapshot.json"
     if hasattr(config.system, "topology") and hasattr(config.system.topology, "snapshot_path"):
@@ -118,6 +123,10 @@ async def lifespan(app: FastAPI):
         archiver_task.cancel()
         await asyncio.gather(archiver_task, return_exceptions=True)
 
+    set_audit_db(None)
+    if hasattr(app.state, "db") and app.state.db is not None:
+        app.state.db.close()
+
     if hasattr(app.state, "redis"):
         app.state.redis.close()
 
@@ -181,6 +190,21 @@ def validate_production_secrets(config: Any) -> None:
             "Production startup blocked: explicit non-wildcard cors_allowed_origins required."
         )
 
+    redis_obj = getattr(getattr(config, "system", None), "redis", None)
+    redis_url = str(getattr(redis_obj, "url", "") or "")
+    parsed_redis = urlparse(redis_url) if redis_url else None
+    redis_pw = (os.getenv("REDIS_PASSWORD") or getattr(redis_obj, "password", "") or "").strip()
+    if not redis_pw and not (parsed_redis and parsed_redis.password):
+        raise RuntimeError(
+            "Production startup blocked: REDIS_PASSWORD or authenticated REDIS_URL required."
+        )
+
+    database_url = (os.getenv("DATABASE_URL") or "").strip()
+    if not database_url:
+        raise RuntimeError(
+            "Production startup blocked: explicit DATABASE_URL required for durable IAM/audit storage."
+        )
+
 
 def create_app(
     config_dir: str = None,
@@ -225,6 +249,7 @@ def create_app(
     app.include_router(incidents_router, prefix="/v1")
     app.include_router(topology_router, prefix="/v1")
     app.include_router(drift_router, prefix="/v1")
+    app.include_router(iam_router, prefix="/v1")
 
     return app
 

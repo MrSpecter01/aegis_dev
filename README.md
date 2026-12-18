@@ -77,7 +77,7 @@ Aegis is designed so that you can connect it to almost any target system or AI/o
 
 - **Backend & Agent Orchestration:** Python 3.12, FastAPI, LangGraph, CrewAI, LangChain, Pydantic v2, Typer
 - **Tooling Interface:** Model Context Protocol (MCP)
-- **State & Vector Databases:** Redis 7, Qdrant
+- **State, Durable & Vector Databases:** PostgreSQL 16 (durable IAM & audit interactions), Redis 7 (AOF + per-service ACLs for hot state & streams), Qdrant (vector store)
 - **Bundled Telemetry Stack (Optional Profile):** Prometheus, Alertmanager, Grafana, Loki, Tempo
 - **Operator Interfaces:** React + TypeScript + Vite (Web UI), `python-telegram-bot` (Telegram HITL)
 - **Supported LLM Backends:** Google Gemini, OpenAI, Ollama
@@ -96,7 +96,7 @@ Aegis runs entirely inside Docker containers—**you do not need Python, `pip`/`
 
 | Deployment Mode | CPU | Free Memory (RAM) | Disk Storage |
 | --- | --- | --- | --- |
-| **Core Stack** *(Aegis services + Redis, Qdrant, Grafana)* | 2+ vCPUs | ~2 – 4 GB | ~3 GB |
+| **Core Stack** *(Aegis services + Postgres, Redis, Qdrant, Grafana)* | 2+ vCPUs | ~2 – 4 GB | ~3 GB |
 | **Core + Bundled Monitoring** *(`--profile monitoring`)* | 4+ vCPUs | ~4 – 6 GB | ~5 GB |
 | **Full Local w/ Containerized Ollama** *(`--profile ollama`)* | 4–8+ vCPUs (or GPU) | ~8 – 12+ GB | ~10+ GB (includes model weights) |
 
@@ -106,7 +106,7 @@ Aegis runs entirely inside Docker containers—**you do not need Python, `pip`/`
 
 | Profile / Flag | Included Services | Optional Integrations |
 |---|---|---|
-| `core` *(default)* | `aegis-api`, `aegis-mcp`, workers, `aegis-redis`, `aegis-qdrant`, `aegis-ui`, Grafana | Configure Telegram HITL (`TELEGRAM_BOT_TOKEN`), ArgoCD, or GitHub tokens only if enabled |
+| `core` *(default)* | `aegis-api`, `aegis-mcp`, workers, `aegis-postgres`, `aegis-redis`, `aegis-qdrant`, `aegis-ui`, Grafana | Configure Telegram HITL (`TELEGRAM_BOT_TOKEN`), ArgoCD, or GitHub tokens only if enabled |
 | `monitoring` (`COMPOSE_PROFILES=monitoring`) | Core + Prometheus, Alertmanager, Loki, Tempo | External cluster telemetry URLs can replace bundled monitoring in production |
 | `ollama` (`COMPOSE_PROFILES=monitoring,ollama`) | Core + monitoring + containerized Ollama | Omit if using host Ollama, Google Gemini, or OpenAI providers |
 
@@ -145,7 +145,7 @@ Build the shared base image first, then spin up the Aegis stack:
 docker compose -f "deploy/docker-compose.yml" build aegis-base
 docker compose -f "deploy/docker-compose.yml" up -d --build
 ```
-After the first build, you can omit `--build` unless Dockerfiles or shared dependencies change. First-time image builds and service startup may take a few minutes depending on hardware/network—wait until `docker ps` shows `aegis-api`, `aegis-redis`, `aegis-qdrant`, and `aegis-mcp` as `(healthy)` before proceeding.
+After the first build, you can omit `--build` unless Dockerfiles or shared dependencies change. First-time image builds and service startup may take a few minutes depending on hardware/network—wait until `docker ps` shows `aegis-api`, `aegis-postgres`, `aegis-redis`, `aegis-qdrant`, and `aegis-mcp` as `(healthy)` before proceeding.
 
 *(Note: By default, `deploy/.env.example` sets `COMPOSE_PROFILES=monitoring` so the bundled Prometheus, Alertmanager, Loki, and Tempo containers start automatically. Edit `COMPOSE_PROFILES` in `deploy/.env` or pass `--profile` flags to customize which optional tiers start.)*
 
@@ -235,8 +235,8 @@ To connect Aegis to your own live services or production environment, configure 
    Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` to enable real-time incident notifications and chat-based HITL controls.
 9. **Agent Prompts (`seed/prompts/`, *optional*):**
    Customize agent persona definitions (`agents.yaml`, `tasks.yaml`) or system prompt templates if your environment requires specialized domain instructions.
-10. **Multi-Entity Identities & RBAC (`config/identities.yaml`, *optional*):**
-    Copy `config/identities.yaml.example` to `config/identities.yaml` to configure scoped API keys and roles (`admin`, `operator`, `viewer`) for operators, Alertmanager webhooks (`alerts:ingest`), and external read-only clients via environment variable references in `deploy/.env`.
+10. **Multi-Entity Identities, Runtime IAM & Security Hardening (`config/identities.yaml`, Dashboard **Users & Keys**, `deploy/.env`):**
+    Copy `config/identities.yaml.example` to `config/identities.yaml` for static bootstrap roles (`admin`, `operator`, `viewer`), Alertmanager webhooks (`alerts:ingest`), and read-only clients via `deploy/.env`, and manage PostgreSQL-backed **Runtime IAM** users at runtime from the **Users & Keys** tab (`/v1/iam/*` with one-time `aegis_rt_...` keys, instant revocation, permanent scope overrides, JIT TTL grants, and sandboxed `demo-*` trial incidents). Configure `POSTGRES_PASSWORD`/`DATABASE_URL` and `REDIS_PASSWORD` in `deploy/.env` to enable per-service Redis ACLs and production fail-closed startup validation.
 11. **Immutable Audit Ledger & S3 Object Lock WORM Archival (`config/system.yaml`, *optional*):**
     Enable tamper-evident local archiving (`backend: "local"`) or external S3 Object Lock WORM storage (`backend: "s3"`, compatible with AWS S3 or MinIO with Object Lock enabled) under `ledger.archive`. See the [Operator Manual](docs/operator_manual.md#to-customize-redis-disk-dump-idle-time--ram-ttl) for configuration and optional `boto3` (`uv sync --extra s3`) setup.
 

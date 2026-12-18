@@ -78,10 +78,12 @@ def resolve_request_actor(
             return raw_actor, meta
 
         if registry is not None:
+            db = getattr(request.app.state, "db", None)
             resolved_actor, tg_meta = registry.resolve_telegram_actor(
                 eff_uid,
                 telegram_username=eff_uname,
                 telegram_full_name=eff_full,
+                db=db,
             )
         else:
             fallback_name = eff_uname.lstrip("@") if eff_uname else (eff_full or (f"telegram-{eff_uid}" if eff_uid else "telegram-operator"))

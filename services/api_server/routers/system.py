@@ -189,31 +189,16 @@ async def seed_demo_incident(request: Request):
         except Exception:
             pass
 
-    inc_id = f"inc-{today}-{seq:04d}"
+    inc_id = f"demo-{today}-{seq:04d}"
     now_iso = datetime.now(timezone.utc).isoformat()
     exp_iso = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
 
-    from shared.config.loader import ConfigManager
-    from services.api_server.topology.store import TopologyStore
-
-    sag_cfg = ConfigManager().sag
-    allowed_ns = sag_cfg.tools.get("restart_pod").allowed_namespaces if ("restart_pod" in sag_cfg.tools and sag_cfg.tools["restart_pod"].allowed_namespaces) else []
-    target_ns = allowed_ns[0] if allowed_ns else "default"
-    target_svc = "demo-service"
-
-    if redis_client:
-        try:
-            nodes = TopologyStore(redis_client).get_all_nodes()
-            if nodes:
-                matching_nodes = [n for n in nodes if getattr(n, "namespace", "") == target_ns]
-                chosen_node = matching_nodes[0] if matching_nodes else nodes[0]
-                target_svc = chosen_node.service_name or chosen_node.node_id
-                target_ns = getattr(chosen_node, "namespace", target_ns) or target_ns
-        except Exception:
-            pass
+    target_ns = "demo-sandbox"
+    target_svc = "demo-checkout-service"
 
     incident_data = {
         "incident_id": inc_id,
+        "is_demo": True,
         "state": "AWAITING_APPROVAL",
         "visited_states": ["NEW", "TRIAGE", "MERGING", "REMEDIATION", "AWAITING_APPROVAL"],
         "last_transition": {
@@ -239,12 +224,14 @@ async def seed_demo_incident(request: Request):
             f"P99 latency spike to 840ms on /{target_svc} endpoint across all pods",
         ],
         "affected_services": [target_svc],
+        "sandbox_note": "Isolated demo incident — approving or steering simulates workflow transitions without touching real cluster workloads.",
     }
 
     action_record = {
         "action_id": "act-demo-001",
         "status": "pending",
         "incident_id": inc_id,
+        "is_demo": True,
         "proposal": {
             "rationale": f"Restart {target_svc} pod to release leaked memory buffer and restore SLO latency within bounds.",
             "confidence": 0.92,

@@ -11,12 +11,14 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import time
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple, runtime_checkable
 import uuid
 
 from shared.config.schemas import LedgerArchiveConfig
 from shared.ledger.writer import GENESIS_HASH, verify_ledger_chain
 from shared.models.ledger import IncidentReport, LedgerEntry
+from shared.redis_runtime import is_production_env
 
 
 def _canonical_json(payload: Any) -> str:
@@ -338,7 +340,8 @@ class S3ObjectLockArchiver:
                 f"Invalid S3 object_lock_mode '{self.object_lock_mode}'; expected COMPLIANCE or GOVERNANCE"
             )
         self.kms_key_id = str(opts.get("kms_key_id") or "").strip() or None
-        self.verify_bucket_on_export = bool(opts.get("verify_bucket_on_export", False))
+        default_verify_bucket = is_production_env()
+        self.verify_bucket_on_export = bool(opts.get("verify_bucket_on_export", default_verify_bucket))
         self._s3_client = s3_client
 
     def _get_client(self) -> Any:
@@ -391,7 +394,12 @@ class S3ObjectLockArchiver:
     def verify_bucket_configuration(self) -> Dict[str, Any]:
         """Verify that the target S3 bucket has Object Lock and Versioning enabled."""
         client = self._get_client()
-        lock_resp = client.get_object_lock_configuration(Bucket=self.bucket)
+        try:
+            lock_resp = client.get_object_lock_configuration(Bucket=self.bucket)
+        except Exception as exc:
+            raise RuntimeError(
+                f"S3 bucket '{self.bucket}' Object Lock configuration check failed: {exc}"
+            ) from exc
         lock_cfg = lock_resp.get("ObjectLockConfiguration") if isinstance(lock_resp, dict) else None
         lock_enabled = (lock_cfg or {}).get("ObjectLockEnabled") if isinstance(lock_cfg, dict) else None
         if lock_enabled != "Enabled":
@@ -399,7 +407,12 @@ class S3ObjectLockArchiver:
                 f"S3 bucket '{self.bucket}' does not have Object Lock enabled (ObjectLockEnabled={lock_enabled!r})"
             )
 
-        ver_resp = client.get_bucket_versioning(Bucket=self.bucket)
+        try:
+            ver_resp = client.get_bucket_versioning(Bucket=self.bucket)
+        except Exception as exc:
+            raise RuntimeError(
+                f"S3 bucket '{self.bucket}' Versioning configuration check failed: {exc}"
+            ) from exc
         ver_status = ver_resp.get("Status") if isinstance(ver_resp, dict) else None
         if ver_status != "Enabled":
             raise RuntimeError(
@@ -529,6 +542,13 @@ class S3ObjectLockArchiver:
         except Exception as exc:
             if self._is_precondition_failed(exc):
                 ok, errs = self.verify(safe_id)
+                if not ok and any("Missing archived manifest object" in e for e in errs):
+                    # Concurrent exporter may have just written ledger_full.json and be writing manifest.json.
+                    for _ in range(3):
+                        time.sleep(0.05)
+                        ok, errs = self.verify(safe_id)
+                        if ok:
+                            break
                 if ok:
                     raise FileExistsError(
                         f"Verified S3 WORM archive already exists for incident '{safe_id}' at s3://{self.bucket}/{manifest_key}"

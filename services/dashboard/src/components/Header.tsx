@@ -1,9 +1,10 @@
 import { Shield, Pause, Play, Settings, Layers, Activity, AlertTriangle, Key } from './Icons';
 import { AuthPrincipal, SystemStatus } from '../types';
+import { hasScope, isAdmin } from '../utils/permissions';
 
 interface HeaderProps {
-  activeTab: 'fleet' | 'topology' | 'config';
-  onSelectTab: (tab: 'fleet' | 'topology' | 'config') => void;
+  activeTab: 'fleet' | 'topology' | 'config' | 'iam';
+  onSelectTab: (tab: 'fleet' | 'topology' | 'config' | 'iam') => void;
   systemStatus: SystemStatus | null;
   onToggleEmergencyHalt: () => void;
   onOpenAuth?: () => void;
@@ -93,6 +94,16 @@ export const Header: React.FC<HeaderProps> = ({
             <Settings size={14} />
             <span>Config</span>
           </button>
+
+          {isAdmin(currentUser) && (
+            <button
+              onClick={() => onSelectTab('iam')}
+              className={`btn btn-sm ${activeTab === 'iam' ? 'btn-primary' : 'btn-ghost'}`}
+            >
+              <Key size={14} />
+              <span>Users &amp; Keys</span>
+            </button>
+          )}
         </nav>
       </div>
 
@@ -159,17 +170,19 @@ export const Header: React.FC<HeaderProps> = ({
         )}
 
         {/* Global Emergency System Halt Button */}
-        <button
-          onClick={onToggleEmergencyHalt}
-          className={`btn btn-sm ${isPaused ? 'btn-success' : 'btn-danger'}`}
-          title={isPaused ? 'Resume automated agent and remediation operations' : 'System Halt: Halt all automated write tools and phase workers'}
-        >
-          {isPaused ? <Play size={14} /> : <Pause size={14} />}
-          <span>{isPaused ? 'Resume Fleet' : 'System Halt'}</span>
-        </button>
+        {hasScope(currentUser, 'system:halt') && (
+          <button
+            onClick={onToggleEmergencyHalt}
+            className={`btn btn-sm ${isPaused ? 'btn-success' : 'btn-danger'}`}
+            title={isPaused ? 'Resume automated agent and remediation operations' : 'System Halt: Halt all automated write tools and phase workers'}
+          >
+            {isPaused ? <Play size={14} /> : <Pause size={14} />}
+            <span>{isPaused ? 'Resume Fleet' : 'System Halt'}</span>
+          </button>
+        )}
 
         {/* Demo Incident Button */}
-        {onTriggerDemo && (
+        {onTriggerDemo && hasScope(currentUser, 'incidents:demo') && (
           <button
             onClick={onTriggerDemo}
             className="btn btn-sm btn-ghost"

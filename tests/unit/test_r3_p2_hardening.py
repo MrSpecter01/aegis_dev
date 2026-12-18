@@ -232,6 +232,8 @@ def test_p2_2_production_startup_requires_explicit_non_wildcard_cors_origins(mon
     with pytest.raises(RuntimeError, match="non-wildcard cors_allowed_origins"):
         validate_production_secrets(_Cfg(["*"], False))
 
+    monkeypatch.setenv("REDIS_PASSWORD", "strong-prod-redis-pw")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
     validate_production_secrets(_Cfg(["https://aegis.corp.example"], True))
 
 

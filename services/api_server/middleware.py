@@ -42,14 +42,18 @@ def _required_scope(method: str, path: str) -> Optional[str]:
     if clean_path in ("/v1/system/pause", "/v1/system/resume"):
         return "system:halt"
     if clean_path == "/v1/system/demo-incident":
-        return "incidents:write"
+        return "incidents:demo"
+    if clean_path == "/v1/config/providers":
+        return "config:providers:read" if clean_method == "GET" else "config:write"
     if clean_path.startswith("/v1/config"):
         return "config:read" if clean_method == "GET" else "config:write"
     if clean_path.startswith("/v1/drift"):
         return "config:read" if clean_method == "GET" else "config:write"
     if clean_path.startswith("/v1/audit"):
         return "audit:read"
-    return None
+    if clean_path.startswith("/v1/iam"):
+        return "*"
+    return "*"
 
 
 def _should_persist_audit(method: str, path: str, principal: AuthPrincipal, status_code: int) -> bool:
@@ -97,6 +101,7 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
 
         registry = self._get_registry(request)
         redis_client = getattr(request.app.state, "redis", None)
+        db = getattr(request.app.state, "db", None)
 
         header_key = request.headers.get("X-API-Key")
         auth_header = request.headers.get("Authorization", "")
@@ -129,7 +134,7 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
                     content={"detail": f"Forbidden: Unregistered internal service '{service_header}'"},
                 )
         elif token:
-            principal = registry.authenticate_api_key(token)
+            principal = registry.authenticate_api_key(token, db=db)
 
         if principal is None:
             await record_interaction_async(

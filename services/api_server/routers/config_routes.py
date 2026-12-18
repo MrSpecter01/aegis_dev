@@ -1,3 +1,4 @@
+import asyncio
 import difflib
 import os
 import json
@@ -5,6 +6,7 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse, urlunparse
 import yaml
 
 from fastapi import APIRouter, Request, HTTPException
@@ -203,10 +205,34 @@ async def get_version_details(version_id: str):
 # SYSTEM CONFIG
 # ============================================================================
 
+def _mask_url_credentials(raw_url: str) -> str:
+    """Mask embedded passwords in Redis or database connection URLs."""
+    cleaned = str(raw_url or "").strip()
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    if parsed.password and parsed.hostname:
+        host_part = (
+            f"[{parsed.hostname}]"
+            if ":" in parsed.hostname and not parsed.hostname.startswith("[")
+            else parsed.hostname
+        )
+        port_part = f":{parsed.port}" if parsed.port else ""
+        user_part = parsed.username or ""
+        auth_prefix = f"{user_part}:***@" if user_part else ":***@"
+        return urlunparse(parsed._replace(netloc=f"{auth_prefix}{host_part}{port_part}"))
+    return cleaned
+
+
 def _redact_system_secrets(data: Dict[str, Any]) -> Dict[str, Any]:
     """Redact API keys and tokens from serialized system config responses."""
     if isinstance(data.get("system"), dict) and "api_key" in data["system"]:
         data["system"]["api_key"] = "***"
+    if isinstance(data.get("redis"), dict):
+        if data["redis"].get("password"):
+            data["redis"]["password"] = "***"
+        if data["redis"].get("url"):
+            data["redis"]["url"] = _mask_url_credentials(data["redis"]["url"])
     if isinstance(data.get("telegram"), dict) and data["telegram"].get("bot_token"):
         data["telegram"]["bot_token"] = "***"
     if isinstance(data.get("providers"), dict):
@@ -229,11 +255,48 @@ def _redact_system_secrets(data: Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
+def _has_deep_config_access(request: Request) -> bool:
+    principal = getattr(request.state, "principal", None)
+    if principal is None:
+        return True
+    return IdentityRegistry.has_scope(principal, "config:read_deep")
+
+
 @router.get("")
-async def get_system_config():
+async def get_system_config(request: Request):
     config = ConfigManager(_get_config_dir())
-    data = config.system.model_dump()
-    return _redact_system_secrets(data)
+    if not _has_deep_config_access(request):
+        sys_obj = getattr(config.system, "system", None)
+        return {
+            "redacted": True,
+            "system": {
+                "environment": getattr(sys_obj, "environment", "unknown") if sys_obj else "unknown",
+                "api_port": getattr(sys_obj, "api_port", None) if sys_obj else None,
+            },
+            "summary": {
+                "redacted_notice": "High-level summary only; deep configuration requires config:read_deep scope.",
+            },
+        }
+    data = _redact_system_secrets(config.system.model_dump())
+    if isinstance(data.get("redis"), dict):
+        data["redis"]["acl_enabled"] = bool((os.getenv("REDIS_PASSWORD") or "").strip())
+        data["redis"]["aof_enabled"] = True
+
+    db = getattr(request.app.state, "db", None)
+    if db is not None:
+        healthy = await asyncio.to_thread(db.ping)
+        data["durable_db"] = {
+            "backend": str(getattr(db, "backend", "unknown")),
+            "target": _mask_url_credentials(str(getattr(db, "database_url", ""))),
+            "healthy": bool(healthy),
+        }
+    else:
+        data["durable_db"] = {
+            "backend": "unconfigured",
+            "target": "—",
+            "healthy": False,
+        }
+    return data
 
 
 @router.get("/identities")
@@ -347,8 +410,23 @@ async def update_providers_config(request: Request):
 # ============================================================================
 
 @router.get("/agents")
-async def get_agents_config():
+async def get_agents_config(request: Request):
     config = ConfigManager(_get_config_dir())
+    if not _has_deep_config_access(request):
+        agents_raw = config.agents.model_dump()
+        agents_map = agents_raw.get("agents", {}) or {}
+        summary_agents: Dict[str, Any] = {}
+        for role_name, cfg_val in agents_map.items():
+            if not isinstance(cfg_val, dict):
+                continue
+            primary = cfg_val.get("primary") or {}
+            summary_agents[role_name] = {
+                "primary": {
+                    "provider": primary.get("provider", ""),
+                    "model": primary.get("model", ""),
+                }
+            }
+        return {"redacted": True, "agents": summary_agents}
     return config.agents.model_dump()
 
 
@@ -446,8 +524,26 @@ async def update_all_agents(request: Request):
 # ============================================================================
 
 @router.get("/sag")
-async def get_sag_config():
+async def get_sag_config(request: Request):
     config = ConfigManager(_get_config_dir())
+    if not _has_deep_config_access(request):
+        sag_raw = config.sag.model_dump()
+        tools_map = sag_raw.get("tools", {}) or {}
+        if not tools_map and isinstance(sag_raw.get("policies"), dict):
+            tools_map = sag_raw["policies"].get("tools", {}) or {}
+        summary_tools = {
+            tool_name: {
+                "requires_approval": bool(tcfg.get("requires_approval", True)),
+                "pre_approved": bool(tcfg.get("pre_approved", False)),
+            }
+            for tool_name, tcfg in tools_map.items()
+            if isinstance(tcfg, dict)
+        }
+        return {
+            "redacted": True,
+            "default_requires_approval": bool(sag_raw.get("default_requires_approval", True)),
+            "tools": summary_tools,
+        }
     return config.sag.model_dump()
 
 
@@ -538,8 +634,20 @@ async def update_all_sag_policies(request: Request):
 # ============================================================================
 
 @router.get("/mcp")
-async def get_mcp_config():
+async def get_mcp_config(request: Request):
     config = ConfigManager(_get_config_dir())
+    if not _has_deep_config_access(request):
+        mcp_raw = config.mcp.model_dump()
+        servers_map = mcp_raw.get("mcp_servers", {}) or {}
+        summary_servers = {
+            srv_name: {
+                "transport": scfg.get("transport", "sse"),
+                "tool_count": len(scfg.get("tools", []) or []),
+            }
+            for srv_name, scfg in servers_map.items()
+            if isinstance(scfg, dict)
+        }
+        return {"redacted": True, "mcp_servers": summary_servers}
     return config.mcp.model_dump()
 
 

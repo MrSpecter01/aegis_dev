@@ -14,6 +14,10 @@ import {
   AuditInteractionEntry,
   DriftStatusResponse,
   DroppedAlertEntry,
+  IAMScopesResponse,
+  IAMUsersResponse,
+  IAMUserRecord,
+  IAMKeyRecord,
 } from '../types';
 
 const API_BASE = '/v1';
@@ -85,9 +89,26 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     headers,
   });
 
-  if (response.status === 401 || response.status === 403) {
+  if (response.status === 401) {
     clearApiKey();
-    throw new Error(`Authentication Required (${response.status}): Invalid or missing API key`);
+    throw new Error(`Authentication Required (401): Invalid or missing API key`);
+  }
+
+  if (response.status === 403) {
+    let detail = 'Your account does not have permission for this operation.';
+    try {
+      const errJson = await response.json();
+      if (errJson?.detail) {
+        detail = String(errJson.detail);
+      }
+    } catch {
+      // ignore JSON parse errors
+    }
+    if (!apiKey || detail.toLowerCase().includes('invalid or missing api key')) {
+      clearApiKey();
+      throw new Error(`Authentication Required (403): ${detail}`);
+    }
+    throw new Error(`Permission denied (403): ${detail}`);
   }
 
   if (!response.ok) {
@@ -430,4 +451,87 @@ export async function updateMcpConfig(config: any): Promise<any> {
 export async function getVersionDetails(versionId: string): Promise<VersionDetails> {
   return request<VersionDetails>(`/config/history/version/${encodeURIComponent(versionId)}`);
 }
+
+// Runtime IAM APIs (Admin only)
+export async function getIamScopes(): Promise<IAMScopesResponse> {
+  return request<IAMScopesResponse>('/iam/scopes');
+}
+
+export async function getIamUsers(): Promise<IAMUsersResponse> {
+  return request<IAMUsersResponse>('/iam/users');
+}
+
+export async function createIamUser(payload: {
+  username: string;
+  display_name?: string;
+  role: 'admin' | 'operator' | 'viewer';
+  enabled?: boolean;
+  telegram_user_id?: string | null;
+  extra_scopes?: string[];
+  revoked_scopes?: string[];
+  issue_key?: boolean;
+  key_label?: string;
+}): Promise<{ user: IAMUserRecord; key?: IAMKeyRecord; api_key?: string }> {
+  return request('/iam/users', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateIamUser(
+  userId: string,
+  payload: {
+    display_name?: string;
+    role?: 'admin' | 'operator' | 'viewer';
+    enabled?: boolean;
+    telegram_user_id?: string | null;
+    clear_telegram_user_id?: boolean;
+    extra_scopes?: string[];
+    revoked_scopes?: string[];
+  }
+): Promise<{ user: IAMUserRecord }> {
+  return request(`/iam/users/${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteIamUser(userId: string): Promise<{ status: string; user_id: string }> {
+  return request(`/iam/users/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function addIamTempGrant(
+  userId: string,
+  payload: { scope: string; ttl_minutes: number; reason?: string }
+): Promise<{ user: IAMUserRecord }> {
+  return request(`/iam/users/${encodeURIComponent(userId)}/grants`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function revokeIamTempGrant(userId: string, scope: string): Promise<{ user: IAMUserRecord }> {
+  return request(`/iam/users/${encodeURIComponent(userId)}/grants/${encodeURIComponent(scope)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function createIamKey(
+  userId: string,
+  label = 'rotated'
+): Promise<{ key: IAMKeyRecord; api_key: string }> {
+  return request(`/iam/users/${encodeURIComponent(userId)}/keys`, {
+    method: 'POST',
+    body: JSON.stringify({ label }),
+  });
+}
+
+export async function revokeIamKey(userId: string, keyId: string): Promise<{ key: IAMKeyRecord }> {
+  return request(`/iam/users/${encodeURIComponent(userId)}/keys/${encodeURIComponent(keyId)}`, {
+    method: 'DELETE',
+  });
+}
+
 
