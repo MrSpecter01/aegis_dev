@@ -8,7 +8,7 @@ This directory contains the public, high-level architecture views for **Aegis**.
 
 ## 1. System Architecture Overview
 
-One-page view of entry points, major subsystems, trust boundaries, external systems, and primary communication paths.
+One-page view of entry points, segmented Docker networks (`aegis-edge` vs `aegis-internal`), Runtime IAM, hardened Redis (AOF + ACLs), durable PostgreSQL, and sandboxed demo incidents.
 
 ![Aegis — System Architecture Overview](system-overview.svg)
 
@@ -18,7 +18,7 @@ One-page view of entry points, major subsystems, trust boundaries, external syst
 
 ## 2. Application & Backend Architecture
 
-Zooms into the application and backend layer—showing the Control Plane separation, stream-driven async phase workers, shared harness boundaries, and policy-mediated tool execution.
+Zooms into the application and backend layer—showing the Postgres Runtime IAM perimeter (custom roles, SHA-256 keys, JIT grants), demo sandbox isolation, per-service Redis ACL workers, and policy-mediated tool execution.
 
 ![Aegis — Application & Backend Architecture](application-backend.svg)
 
@@ -28,7 +28,7 @@ Zooms into the application and backend layer—showing the Control Plane separat
 
 ## 3. Data & Integration Architecture
 
-Shows how alerts, operator actions, telemetry, vectors, and durable incident artifacts move across the Redis event bus, primary data stores, and external integrations.
+Shows how alerts, operator actions, telemetry, vectors, and durable artifacts move across hardened Redis AOF/ACLs, durable PostgreSQL (IAM & `audit_interactions`), Qdrant, and WORM archives.
 
 ![Aegis — Data & Integration Architecture](data-integration.svg)
 
@@ -38,7 +38,7 @@ Shows how alerts, operator actions, telemetry, vectors, and durable incident art
 
 ## 4. Business Capabilities & System Interactions
 
-Maps user roles and external triggers to user-facing capabilities, supporting internal subsystems, and external ecosystem integrations.
+Maps Viewer, Operator, and Platform Admin roles—plus default-deny custom roles and JIT TTL grants—to role-gated capabilities, demo rehearsals, internal subsystems, and external integrations.
 
 ![Aegis — Business Capabilities & System Interactions](capabilities-interactions.svg)
 

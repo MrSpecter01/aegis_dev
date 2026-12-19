@@ -6173,9 +6173,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <rect width="100%" height="100%" fill="url(#grid)" />
 
         <!-- Boundaries (behind everything) -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="Aegis Platform Boundary" x="22" y="48" width="1420" height="513" rx="12" class="c-region" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="Aegis Platform Boundary (aegis-edge)" x="22" y="48" width="1420" height="513" rx="12" class="c-region" stroke-width="1"/>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="security-group" data-composition-frame-id="1" data-composition-frame-label="Internal Core &amp; Data Network" x="324" y="128" width="1108" height="433" rx="8" class="c-security-group" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="security-group" data-composition-frame-id="1" data-composition-frame-label="Internal Core &amp; Data Network (aegis-internal)" x="324" y="128" width="1108" height="433" rx="8" class="c-security-group" stroke-width="1"/>
 
         <!-- Connection paths (before components for correct z-order) -->
         <g data-graph-role="automatic-crossover" style="--step:0">
@@ -6260,8 +6260,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         </g>
 
         <!-- Components -->
-        <g id="node-telegram_bridge" data-node-id="telegram_bridge" data-node-label="Telegram Bot Bridge" tabindex="0" role="button" aria-label="Focus Telegram Bot Bridge, Chat alerts &amp; HITL commands, Aegis Platform Boundary" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Chat alerts &amp; HITL commands" data-node-tag="HITL Service" data-node-context="Aegis Platform Boundary">
-          <title>Telegram Bot Bridge · Chat alerts &amp; HITL commands · Aegis Platform Boundary · HITL Service</title>
+        <g id="node-telegram_bridge" data-node-id="telegram_bridge" data-node-label="Telegram Bot Bridge" tabindex="0" role="button" aria-label="Focus Telegram Bot Bridge, Chat alerts &amp; HITL commands, Aegis Platform Boundary (aegis-edge)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Chat alerts &amp; HITL commands" data-node-tag="HITL Service" data-node-context="Aegis Platform Boundary (aegis-edge)">
+          <title>Telegram Bot Bridge · Chat alerts &amp; HITL commands · Aegis Platform Boundary (aegis-edge) · HITL Service</title>
           <rect x="44" y="75" width="176" height="66" rx="8" class="c-mask"/>
           <rect x="44" y="75" width="176" height="66" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(50 81) scale(0.6875)">
@@ -6272,8 +6272,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <text data-detail="fine" x="132" y="133" class="t-backend" font-size="7" text-anchor="middle">HITL Service</text>
         </g>
 
-        <g id="node-dashboard" data-node-id="dashboard" data-node-label="Operations Dashboard" tabindex="0" role="button" aria-label="Focus Operations Dashboard, Web UI &amp; API reverse proxy, Aegis Platform Boundary" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="Web UI &amp; API reverse proxy" data-node-tag="Web SPA" data-node-context="Aegis Platform Boundary">
-          <title>Operations Dashboard · Web UI &amp; API reverse proxy · Aegis Platform Boundary · Web SPA</title>
+        <g id="node-dashboard" data-node-id="dashboard" data-node-label="Operations Dashboard" tabindex="0" role="button" aria-label="Focus Operations Dashboard, Role-gated UI, IAM &amp; proxy, Aegis Platform Boundary (aegis-edge)" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="Role-gated UI, IAM &amp; proxy" data-node-tag="Web SPA" data-node-context="Aegis Platform Boundary (aegis-edge)">
+          <title>Operations Dashboard · Role-gated UI, IAM &amp; proxy · Aegis Platform Boundary (aegis-edge) · Web SPA</title>
           <rect x="44" y="235" width="176" height="66" rx="8" class="c-mask"/>
           <rect x="44" y="235" width="176" height="66" rx="8" class="c-frontend" data-animate="node" style="--step:0" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(50 241) scale(0.6875)">
@@ -6283,12 +6283,12 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="132" y="266" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Operations Dashboard</text>
-        <text data-detail="context" x="132" y="282" class="t-muted" font-size="9" text-anchor="middle">Web UI &amp; API reverse proxy</text>
+        <text data-detail="context" x="132" y="282" class="t-muted" font-size="9" text-anchor="middle">Role-gated UI, IAM &amp; proxy</text>
         <text data-detail="fine" x="132" y="293" class="t-frontend" font-size="7" text-anchor="middle">Web SPA</text>
         </g>
 
-        <g id="node-api_auth_gateway" data-node-id="api_auth_gateway" data-node-label="API &amp; Auth Perimeter" tabindex="0" role="button" aria-label="Focus API &amp; Auth Perimeter, RBAC auth, /ready &amp; rate limit, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="security" data-node-sublabel="RBAC auth, /ready &amp; rate limit" data-node-tag="Auth Boundary" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>API &amp; Auth Perimeter · RBAC auth, /ready &amp; rate limit · Aegis Platform Boundary › Internal Core &amp; Data Network · Auth Boundary</title>
+        <g id="node-api_auth_gateway" data-node-id="api_auth_gateway" data-node-label="API &amp; Auth Perimeter" tabindex="0" role="button" aria-label="Focus API &amp; Auth Perimeter, Runtime IAM, roles &amp; keys, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="security" data-node-sublabel="Runtime IAM, roles &amp; keys" data-node-tag="Postgres IAM" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)">
+          <title>API &amp; Auth Perimeter · Runtime IAM, roles &amp; keys · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · Postgres IAM</title>
           <rect x="336" y="155" width="182" height="66" rx="8" class="c-mask"/>
           <rect x="336" y="155" width="182" height="66" rx="8" class="c-security" data-animate="node" style="--step:1" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(342 161) scale(0.6875)">
@@ -6296,12 +6296,12 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             <path d="m5.8 8 1.5 1.5 3-3"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="427" y="186" class="t-primary" font-size="11.1" font-weight="600" text-anchor="middle">API &amp; Auth Perimeter</text>
-        <text data-detail="context" x="427" y="202" class="t-muted" font-size="9" text-anchor="middle">RBAC auth, /ready &amp; rate limit</text>
-        <text data-detail="fine" x="427" y="213" class="t-security" font-size="7" text-anchor="middle">Auth Boundary</text>
+        <text data-detail="context" x="427" y="202" class="t-muted" font-size="9" text-anchor="middle">Runtime IAM, roles &amp; keys</text>
+        <text data-detail="fine" x="427" y="213" class="t-security" font-size="7" text-anchor="middle">Postgres IAM</text>
         </g>
 
-        <g id="node-ingestion_topology" data-node-id="ingestion_topology" data-node-label="Ingestion &amp; Topology" tabindex="0" role="button" aria-label="Focus Ingestion &amp; Topology, Bounded ingest &amp; atomic corr, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Bounded ingest &amp; atomic corr" data-node-tag="Scope &amp; Drift" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>Ingestion &amp; Topology · Bounded ingest &amp; atomic corr · Aegis Platform Boundary › Internal Core &amp; Data Network · Scope &amp; Drift</title>
+        <g id="node-ingestion_topology" data-node-id="ingestion_topology" data-node-label="Ingestion &amp; Topology" tabindex="0" role="button" aria-label="Focus Ingestion &amp; Topology, Bounded ingest &amp; atomic corr, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Bounded ingest &amp; atomic corr" data-node-tag="Scope &amp; Drift" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)">
+          <title>Ingestion &amp; Topology · Bounded ingest &amp; atomic corr · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · Scope &amp; Drift</title>
           <rect x="336" y="315" width="182" height="66" rx="8" class="c-mask"/>
           <rect x="336" y="315" width="182" height="66" rx="8" class="c-backend" data-animate="node" style="--step:4" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(342 321) scale(0.6875)">
@@ -6312,20 +6312,20 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <text data-detail="fine" x="427" y="373" class="t-backend" font-size="7" text-anchor="middle">Scope &amp; Drift</text>
         </g>
 
-        <g id="node-lifecycle_orchestrator" data-node-id="lifecycle_orchestrator" data-node-label="Lifecycle &amp; HITL Engine" tabindex="0" role="button" aria-label="Focus Lifecycle &amp; HITL Engine, FSM, WATCH/MULTI &amp; halt_epoch, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="backend" data-node-sublabel="FSM, WATCH/MULTI &amp; halt_epoch" data-node-tag="State Authority" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>Lifecycle &amp; HITL Engine · FSM, WATCH/MULTI &amp; halt_epoch · Aegis Platform Boundary › Internal Core &amp; Data Network · State Authority</title>
+        <g id="node-lifecycle_orchestrator" data-node-id="lifecycle_orchestrator" data-node-label="Lifecycle &amp; HITL Engine" tabindex="0" role="button" aria-label="Focus Lifecycle &amp; HITL Engine, FSM, halt_epoch &amp; demo, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="FSM, halt_epoch &amp; demo" data-node-tag="State Authority" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)">
+          <title>Lifecycle &amp; HITL Engine · FSM, halt_epoch &amp; demo · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · State Authority</title>
           <rect x="634" y="155" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="634" y="155" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step:2" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(640 161) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="726" y="186" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Lifecycle &amp; HITL Engine</text>
-        <text data-detail="context" x="726" y="202" class="t-muted" font-size="9" text-anchor="middle">FSM, WATCH/MULTI &amp; halt_epoch</text>
+        <text data-detail="context" x="726" y="202" class="t-muted" font-size="9" text-anchor="middle">FSM, halt_epoch &amp; demo</text>
         <text data-detail="fine" x="726" y="213" class="t-backend" font-size="7" text-anchor="middle">State Authority</text>
         </g>
 
-        <g id="node-redis_bus" data-node-id="redis_bus" data-node-label="State &amp; Event Bus" tabindex="0" role="button" aria-label="Focus State &amp; Event Bus, State, streams, CP &amp; ledger, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="State, streams, CP &amp; ledger" data-node-tag="Shared Backbone" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>State &amp; Event Bus · State, streams, CP &amp; ledger · Aegis Platform Boundary › Internal Core &amp; Data Network · Shared Backbone</title>
+        <g id="node-redis_bus" data-node-id="redis_bus" data-node-label="State &amp; Event Bus" tabindex="0" role="button" aria-label="Focus State &amp; Event Bus, Redis AOF, ACLs &amp; streams, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="Redis AOF, ACLs &amp; streams" data-node-tag="ACL + AOF" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)">
+          <title>State &amp; Event Bus · Redis AOF, ACLs &amp; streams · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · ACL + AOF</title>
           <rect x="634" y="306" width="184" height="84" rx="8" class="c-mask"/>
           <rect x="634" y="306" width="184" height="84" rx="8" class="c-messagebus" data-animate="node" style="--step:7" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="messagebus" class="semantic-sigil s-messagebus" transform="translate(640 312) scale(0.6875)">
@@ -6335,24 +6335,24 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             <circle cx="7" cy="11.5" r="1" class="sigil-fill"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="726" y="346" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">State &amp; Event Bus</text>
-        <text data-detail="context" x="726" y="362" class="t-muted" font-size="10.5" text-anchor="middle">State, streams, CP &amp; ledger</text>
-        <text data-detail="fine" x="726" y="382" class="t-messagebus" font-size="7" text-anchor="middle">Shared Backbone</text>
+        <text data-detail="context" x="726" y="362" class="t-muted" font-size="10.5" text-anchor="middle">Redis AOF, ACLs &amp; streams</text>
+        <text data-detail="fine" x="726" y="382" class="t-messagebus" font-size="7" text-anchor="middle">ACL + AOF</text>
         </g>
 
-        <g id="node-triage_worker" data-node-id="triage_worker" data-node-label="Phase 1: Triage Worker" tabindex="0" role="button" aria-label="Focus Phase 1: Triage Worker, Read-only RCA &amp; output dedup, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Read-only RCA &amp; output dedup" data-node-tag="Async Worker" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>Phase 1: Triage Worker · Read-only RCA &amp; output dedup · Aegis Platform Boundary › Internal Core &amp; Data Network · Async Worker</title>
+        <g id="node-triage_worker" data-node-id="triage_worker" data-node-label="Phase 1: Triage Worker" tabindex="0" role="button" aria-label="Focus Phase 1: Triage Worker, Read-only RCA &amp; write guard, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Read-only RCA &amp; write guard" data-node-tag="Async Worker" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)">
+          <title>Phase 1: Triage Worker · Read-only RCA &amp; write guard · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · Async Worker</title>
           <rect x="934" y="155" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="934" y="155" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step:8" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(940 161) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="1026" y="186" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Phase 1: Triage Worker</text>
-        <text data-detail="context" x="1026" y="202" class="t-muted" font-size="9" text-anchor="middle">Read-only RCA &amp; output dedup</text>
+        <text data-detail="context" x="1026" y="202" class="t-muted" font-size="9" text-anchor="middle">Read-only RCA &amp; write guard</text>
         <text data-detail="fine" x="1026" y="213" class="t-backend" font-size="7" text-anchor="middle">Async Worker</text>
         </g>
 
-        <g id="node-remediation_worker" data-node-id="remediation_worker" data-node-label="Phase 2: Remediation" tabindex="0" role="button" aria-label="Focus Phase 2: Remediation, Redis CP, fix &amp; convergence, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Redis CP, fix &amp; convergence" data-node-tag="Async Worker" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>Phase 2: Remediation · Redis CP, fix &amp; convergence · Aegis Platform Boundary › Internal Core &amp; Data Network · Async Worker</title>
+        <g id="node-remediation_worker" data-node-id="remediation_worker" data-node-label="Phase 2: Remediation" tabindex="0" role="button" aria-label="Focus Phase 2: Remediation, Redis CP, fix &amp; convergence, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Redis CP, fix &amp; convergence" data-node-tag="Async Worker" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)">
+          <title>Phase 2: Remediation · Redis CP, fix &amp; convergence · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · Async Worker</title>
           <rect x="934" y="315" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="934" y="315" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step:9" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(940 321) scale(0.6875)">
@@ -6363,8 +6363,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <text data-detail="fine" x="1026" y="373" class="t-backend" font-size="7" text-anchor="middle">Async Worker</text>
         </g>
 
-        <g id="node-scribe_worker" data-node-id="scribe_worker" data-node-label="Phase 3: Scribe Worker" tabindex="0" role="button" aria-label="Focus Phase 3: Scribe Worker, Ledger report &amp; WORM archive, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Ledger report &amp; WORM archive" data-node-tag="Async Worker" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>Phase 3: Scribe Worker · Ledger report &amp; WORM archive · Aegis Platform Boundary › Internal Core &amp; Data Network · Async Worker</title>
+        <g id="node-scribe_worker" data-node-id="scribe_worker" data-node-label="Phase 3: Scribe Worker" tabindex="0" role="button" aria-label="Focus Phase 3: Scribe Worker, Ledger report &amp; WORM archive, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Ledger report &amp; WORM archive" data-node-tag="Async Worker" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)">
+          <title>Phase 3: Scribe Worker · Ledger report &amp; WORM archive · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · Async Worker</title>
           <rect x="934" y="475" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="934" y="475" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step:10" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(940 481) scale(0.6875)">
@@ -6375,8 +6375,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <text data-detail="fine" x="1026" y="533" class="t-backend" font-size="7" text-anchor="middle">Async Worker</text>
         </g>
 
-        <g id="node-sag_mcp_gateway" data-node-id="sag_mcp_gateway" data-node-label="MCP &amp; Safety Gateway" tabindex="0" role="button" aria-label="Focus MCP &amp; Safety Gateway, Auth MCP, SAG &amp; Lua lease, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="security" data-node-sublabel="Auth MCP, SAG &amp; Lua lease" data-node-tag="Default-Deny" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>MCP &amp; Safety Gateway · Auth MCP, SAG &amp; Lua lease · Aegis Platform Boundary › Internal Core &amp; Data Network · Default-Deny</title>
+        <g id="node-sag_mcp_gateway" data-node-id="sag_mcp_gateway" data-node-label="MCP &amp; Safety Gateway" tabindex="0" role="button" aria-label="Focus MCP &amp; Safety Gateway, Auth MCP, SAG &amp; Lua lease, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="security" data-node-sublabel="Auth MCP, SAG &amp; Lua lease" data-node-tag="Default-Deny" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)">
+          <title>MCP &amp; Safety Gateway · Auth MCP, SAG &amp; Lua lease · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · Default-Deny</title>
           <rect x="1234" y="235" width="186" height="66" rx="8" class="c-mask"/>
           <rect x="1234" y="235" width="186" height="66" rx="8" class="c-security" data-animate="node" style="--step:12" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(1240 241) scale(0.6875)">
@@ -6496,14 +6496,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->
-        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="Aegis Platform Boundary">
-          <rect data-graph-role="structural-frame-label-mask" x="140" y="52" width="166.69678799354836" height="19" rx="3" class="c-mask"/>
-          <text data-boundary-label="" x="144" y="67.35483970967742" class="t-cloud" font-size="11.354839709677417" font-weight="600">Aegis Platform Boundary</text>
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="Aegis Platform Boundary (aegis-edge)">
+          <rect data-graph-role="structural-frame-label-mask" x="140" y="52" width="255.2645377290322" height="19" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="144" y="67.35483970967742" class="t-cloud" font-size="11.354839709677417" font-weight="600">Aegis Platform Boundary (aegis-edge)</text>
         </g>
 
-        <g data-graph-role="structural-frame-label" data-composition-frame-id="1" data-composition-frame-kind="security-group" data-composition-frame-label="Internal Core &amp; Data Network">
-          <rect data-graph-role="structural-frame-label-mask" x="328" y="132" width="200.7613071225806" height="19" rx="3" class="c-mask"/>
-          <text data-boundary-label="" x="332" y="147.3548397096774" class="t-security" font-size="11.354839709677417" font-weight="600">Internal Core &amp; Data Network</text>
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="1" data-composition-frame-kind="security-group" data-composition-frame-label="Internal Core &amp; Data Network (aegis-internal)">
+          <rect data-graph-role="structural-frame-label-mask" x="328" y="132" width="316.58067216129024" height="19" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="332" y="147.3548397096774" class="t-security" font-size="11.354839709677417" font-weight="600">Internal Core &amp; Data Network (aegis-internal)</text>
         </g>
 
         <!-- Legend -->
@@ -6736,22 +6736,22 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div class="card">
         <div class="card-header">
           <div class="card-dot cyan"></div>
-          <h3>Control Plane, Auth &amp; Ingestion</h3>
+          <h3>Runtime IAM, Custom Roles &amp; Demo</h3>
         </div>
         <ul>
-          <li>Production startup rejects dev secrets; /v1/ready reports 503 when Redis is down; ingestion enforces limits and rate caps</li>
-          <li>Correlator uses MULTI/EXEC writes + event_id idempotency; Lifecycle stamps halt_epoch via WATCH/MULTI deny-wins</li>
+          <li>Postgres persists iam_users, default-deny iam_roles (/v1/iam/roles), SHA-256 aegis_rt_ keys, and JIT TTL grants</li>
+          <li>Lifecycle isolates demo-YYYYMMDD-NNNN (is_demo: true, demo-sandbox) and suppresses worker stream dispatch</li>
         </ul>
       </div>
 
       <div class="card">
         <div class="card-header">
           <div class="card-dot violet"></div>
-          <h3>Recoverable Workers &amp; Shared Harness</h3>
+          <h3>Hardened Workers &amp; Redis ACLs</h3>
         </div>
         <ul>
-          <li>All workers reclaim stale stream work via XAUTOCLAIM; Phase 2/3 persist state with RedisCheckpointSaver</li>
-          <li>Phase 3 exports modular, read-only HMAC-SHA256-signed WORM archives from the hash-chained incident ledger</li>
+          <li>Per-service ACLs (aegis_api/phase1/2/3/mcp/telegram) isolate Redis AOF; XAUTOCLAIM reclaims stale tasks</li>
+          <li>Phase 1 merge_results() guards CLOSED/RESOLVED/dropped writes; Phase 2/3 use RedisCheckpointSaver + WORM</li>
         </ul>
       </div>
 
@@ -6769,11 +6769,11 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div class="card">
         <div class="card-header">
           <div class="card-dot emerald"></div>
-          <h3>Operator Channels &amp; Observability</h3>
+          <h3>Role-Gated Channels &amp; Audit</h3>
         </div>
         <ul>
-          <li>Operations Dashboard and Telegram Bot relay RBAC-scoped HITL approvals and system pause/resume controls</li>
-          <li>Prometheus depth/status gauges track queue health alongside LGTM telemetry integration</li>
+          <li>Dashboard hides privileged actions by role, redacts viewer deep configs, and provides a Users &amp; Keys IAM UI</li>
+          <li>Postgres audit_interactions (SQLite fallback) records operator actions alongside the hash-chained Redis ledger</li>
         </ul>
       </div>
     </div>

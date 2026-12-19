@@ -1114,9 +1114,9 @@ opened. The complete license is preserved in
         <rect width="100%" height="100%" fill="url(#grid)"/>
 
         <!-- Boundaries (behind everything) -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="Aegis Platform Boundary" x="230" y="66" width="750" height="435" rx="12" class="c-region" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="Aegis Platform Boundary (aegis-edge)" x="230" y="66" width="750" height="435" rx="12" class="c-region" stroke-width="1"/>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="security-group" data-composition-frame-id="1" data-composition-frame-label="Internal Core &amp; Data Network" x="500" y="66" width="470" height="435" rx="8" class="c-security-group" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="security-group" data-composition-frame-id="1" data-composition-frame-label="Internal Core &amp; Data Network (aegis-internal)" x="500" y="66" width="470" height="435" rx="8" class="c-security-group" stroke-width="1"/>
 
         <!-- Connection paths (before components for correct z-order) -->
         <g data-graph-role="automatic-crossover" style="--step:0">
@@ -1211,8 +1211,8 @@ opened. The complete license is preserved in
         </g>
 
 <a class="archify-drilldown-link" data-archify-drilldown="1" href="capabilities-interactions.html" aria-label="Operations Dashboard">
-                <g id="node-dashboard" data-node-id="dashboard" data-node-label="Operations Dashboard" tabindex="0" role="button" aria-label="Focus Operations Dashboard, Web UI for triage &amp; control, Aegis Platform Boundary" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="Web UI for triage &amp; control" data-node-tag="Web SPA" data-node-context="Aegis Platform Boundary" data-node-drilldowns="[{&quot;href&quot;:&quot;capabilities-interactions.html&quot;,&quot;label&quot;:&quot;Operations Dashboard&quot;}]">
-          <title>Operations Dashboard · Web UI for triage &amp; control · Aegis Platform Boundary · Web SPA</title>
+                <g id="node-dashboard" data-node-id="dashboard" data-node-label="Operations Dashboard" tabindex="0" role="button" aria-label="Focus Operations Dashboard, Role-gated UI, IAM &amp; demo, Aegis Platform Boundary (aegis-edge)" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="Role-gated UI, IAM &amp; demo" data-node-tag="Web SPA" data-node-context="Aegis Platform Boundary (aegis-edge)" data-node-drilldowns="[{&quot;href&quot;:&quot;capabilities-interactions.html&quot;,&quot;label&quot;:&quot;Operations Dashboard&quot;}]">
+          <title>Operations Dashboard · Role-gated UI, IAM &amp; demo · Aegis Platform Boundary (aegis-edge) · Web SPA</title>
           <rect x="252" y="90" width="168" height="66" rx="8" class="c-mask"/>
           <rect x="252" y="90" width="168" height="66" rx="8" class="c-frontend" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-2;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(258 96) scale(0.6875)">
@@ -1222,7 +1222,7 @@ opened. The complete license is preserved in
             <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
           </g>
           <text data-node-label="" x="336" y="121" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Operations Dashboard</text>
-        <text x="336" y="137" class="t-muted" font-size="9" text-anchor="middle">Web UI for triage &amp; control</text>
+        <text x="336" y="137" class="t-muted" font-size="9" text-anchor="middle">Role-gated UI, IAM &amp; demo</text>
         <text x="336" y="148" class="t-frontend" font-size="7" text-anchor="middle">Web SPA</text>
           <g class="archify-drilldown-mark" transform="translate(409 145)" aria-hidden="true">
           <circle r="6" class="archify-drilldown-mark-disc"/>
@@ -1231,8 +1231,8 @@ opened. The complete license is preserved in
         </g>
         </a>
 
-        <g id="node-telegram_bridge" data-node-id="telegram_bridge" data-node-label="Telegram Bot Bridge" tabindex="0" role="button" aria-label="Focus Telegram Bot Bridge, Push alerts &amp; chat commands, Aegis Platform Boundary" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Push alerts &amp; chat commands" data-node-tag="HITL Service" data-node-context="Aegis Platform Boundary">
-          <title>Telegram Bot Bridge · Push alerts &amp; chat commands · Aegis Platform Boundary · HITL Service</title>
+        <g id="node-telegram_bridge" data-node-id="telegram_bridge" data-node-label="Telegram Bot Bridge" tabindex="0" role="button" aria-label="Focus Telegram Bot Bridge, Push alerts &amp; chat commands, Aegis Platform Boundary (aegis-edge)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Push alerts &amp; chat commands" data-node-tag="HITL Service" data-node-context="Aegis Platform Boundary (aegis-edge)">
+          <title>Telegram Bot Bridge · Push alerts &amp; chat commands · Aegis Platform Boundary (aegis-edge) · HITL Service</title>
           <rect x="252" y="255" width="168" height="66" rx="8" class="c-mask"/>
           <rect x="252" y="255" width="168" height="66" rx="8" class="c-backend" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-1;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(258 261) scale(0.6875)">
@@ -1244,8 +1244,8 @@ opened. The complete license is preserved in
         </g>
 
 <a class="archify-drilldown-link" data-archify-drilldown="1" href="application-backend.html" aria-label="Control Plane API">
-                <g id="node-control_plane" data-node-id="control_plane" data-node-label="Control Plane API" tabindex="0" role="button" aria-label="Focus Control Plane API, Auth, ingest &amp; lifecycle FSM, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="security" data-node-sublabel="Auth, ingest &amp; lifecycle FSM" data-node-tag="Scoped RBAC" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network" data-node-drilldowns="[{&quot;href&quot;:&quot;application-backend.html&quot;,&quot;label&quot;:&quot;Control Plane API&quot;}]">
-          <title>Control Plane API · Auth, ingest &amp; lifecycle FSM · Aegis Platform Boundary › Internal Core &amp; Data Network · Scoped RBAC</title>
+                <g id="node-control_plane" data-node-id="control_plane" data-node-label="Control Plane API" tabindex="0" role="button" aria-label="Focus Control Plane API, Runtime IAM, FSM &amp; demo, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="security" data-node-sublabel="Runtime IAM, FSM &amp; demo" data-node-tag="Custom RBAC" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" data-node-drilldowns="[{&quot;href&quot;:&quot;application-backend.html&quot;,&quot;label&quot;:&quot;Control Plane API&quot;}]">
+          <title>Control Plane API · Runtime IAM, FSM &amp; demo · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · Custom RBAC</title>
           <rect x="512" y="90" width="172" height="66" rx="8" class="c-mask"/>
           <rect x="512" y="90" width="172" height="66" rx="8" class="c-security" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-4;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(518 96) scale(0.6875)">
@@ -1253,8 +1253,8 @@ opened. The complete license is preserved in
             <path d="m5.8 8 1.5 1.5 3-3"/>
           </g>
           <text data-node-label="" x="598" y="121" class="t-primary" font-size="12.1" font-weight="600" text-anchor="middle">Control Plane API</text>
-        <text x="598" y="137" class="t-muted" font-size="9" text-anchor="middle">Auth, ingest &amp; lifecycle FSM</text>
-        <text x="598" y="148" class="t-security" font-size="7" text-anchor="middle">Scoped RBAC</text>
+        <text x="598" y="137" class="t-muted" font-size="9" text-anchor="middle">Runtime IAM, FSM &amp; demo</text>
+        <text x="598" y="148" class="t-security" font-size="7" text-anchor="middle">Custom RBAC</text>
           <g class="archify-drilldown-mark" transform="translate(673 145)" aria-hidden="true">
           <circle r="6" class="archify-drilldown-mark-disc"/>
           <path d="M-1.8 -1.6 L2.4 0 L-1.8 1.6" fill="none" class="archify-drilldown-mark-arrow"/>
@@ -1263,8 +1263,8 @@ opened. The complete license is preserved in
         </a>
 
 <a class="archify-drilldown-link" data-archify-drilldown="1" href="data-integration.html" aria-label="State &amp; Event Bus">
-                <g id="node-redis_backbone" data-node-id="redis_backbone" data-node-label="State &amp; Event Bus" tabindex="0" role="button" aria-label="Focus State &amp; Event Bus, State, streams, CP &amp; ledger, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="State, streams, CP &amp; ledger" data-node-tag="Hash-Chained" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network" data-node-drilldowns="[{&quot;href&quot;:&quot;data-integration.html&quot;,&quot;label&quot;:&quot;State &amp; Event Bus&quot;}]">
-          <title>State &amp; Event Bus · State, streams, CP &amp; ledger · Aegis Platform Boundary › Internal Core &amp; Data Network · Hash-Chained</title>
+                <g id="node-redis_backbone" data-node-id="redis_backbone" data-node-label="State &amp; Event Bus" tabindex="0" role="button" aria-label="Focus State &amp; Event Bus, Redis AOF, ACLs &amp; ledger, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="Redis AOF, ACLs &amp; ledger" data-node-tag="ACL + AOF" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" data-node-drilldowns="[{&quot;href&quot;:&quot;data-integration.html&quot;,&quot;label&quot;:&quot;State &amp; Event Bus&quot;}]">
+          <title>State &amp; Event Bus · Redis AOF, ACLs &amp; ledger · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · ACL + AOF</title>
           <rect x="784" y="90" width="174" height="66" rx="8" class="c-mask"/>
           <rect x="784" y="90" width="174" height="66" rx="8" class="c-messagebus" data-animate="node" style="--step: 7; --flow-node-name: archify-relay-node-5;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="messagebus" class="semantic-sigil s-messagebus" transform="translate(790 96) scale(0.6875)">
@@ -1274,8 +1274,8 @@ opened. The complete license is preserved in
             <circle cx="7" cy="11.5" r="1" class="sigil-fill"/>
           </g>
           <text data-node-label="" x="871" y="121" class="t-primary" font-size="12.3" font-weight="600" text-anchor="middle">State &amp; Event Bus</text>
-        <text x="871" y="137" class="t-muted" font-size="9" text-anchor="middle">State, streams, CP &amp; ledger</text>
-        <text x="871" y="148" class="t-messagebus" font-size="7" text-anchor="middle">Hash-Chained</text>
+        <text x="871" y="137" class="t-muted" font-size="9" text-anchor="middle">Redis AOF, ACLs &amp; ledger</text>
+        <text x="871" y="148" class="t-messagebus" font-size="7" text-anchor="middle">ACL + AOF</text>
           <g class="archify-drilldown-mark" transform="translate(947 145)" aria-hidden="true">
           <circle r="6" class="archify-drilldown-mark-disc"/>
           <path d="M-1.8 -1.6 L2.4 0 L-1.8 1.6" fill="none" class="archify-drilldown-mark-arrow"/>
@@ -1284,8 +1284,8 @@ opened. The complete license is preserved in
         </a>
 
 <a class="archify-drilldown-link" data-archify-drilldown="1" href="application-backend.html" aria-label="AI Agent Pipeline">
-                <g id="node-agent_pipeline" data-node-id="agent_pipeline" data-node-label="AI Agent Pipeline" tabindex="0" role="button" aria-label="Focus AI Agent Pipeline, Triage, fix &amp; scribe workers, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Triage, fix &amp; scribe workers" data-node-tag="3 Async Workers" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network" data-node-drilldowns="[{&quot;href&quot;:&quot;application-backend.html&quot;,&quot;label&quot;:&quot;AI Agent Pipeline&quot;}]">
-          <title>AI Agent Pipeline · Triage, fix &amp; scribe workers · Aegis Platform Boundary › Internal Core &amp; Data Network · 3 Async Workers</title>
+                <g id="node-agent_pipeline" data-node-id="agent_pipeline" data-node-label="AI Agent Pipeline" tabindex="0" role="button" aria-label="Focus AI Agent Pipeline, Triage, fix &amp; scribe workers, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Triage, fix &amp; scribe workers" data-node-tag="3 Async Workers" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" data-node-drilldowns="[{&quot;href&quot;:&quot;application-backend.html&quot;,&quot;label&quot;:&quot;AI Agent Pipeline&quot;}]">
+          <title>AI Agent Pipeline · Triage, fix &amp; scribe workers · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · 3 Async Workers</title>
           <rect x="512" y="255" width="172" height="66" rx="8" class="c-mask"/>
           <rect x="512" y="255" width="172" height="66" rx="8" class="c-backend" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-6;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(518 261) scale(0.6875)">
@@ -1301,8 +1301,8 @@ opened. The complete license is preserved in
         </g>
         </a>
 
-        <g id="node-tool_safety_gw" data-node-id="tool_safety_gw" data-node-label="MCP &amp; Safety Gateway" tabindex="0" role="button" aria-label="Focus MCP &amp; Safety Gateway, Auth MCP, SAG &amp; Lua lease, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="security" data-node-sublabel="Auth MCP, SAG &amp; Lua lease" data-node-tag="SAG Deny-Wins" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network">
-          <title>MCP &amp; Safety Gateway · Auth MCP, SAG &amp; Lua lease · Aegis Platform Boundary › Internal Core &amp; Data Network · SAG Deny-Wins</title>
+        <g id="node-tool_safety_gw" data-node-id="tool_safety_gw" data-node-label="MCP &amp; Safety Gateway" tabindex="0" role="button" aria-label="Focus MCP &amp; Safety Gateway, Auth MCP, SAG &amp; Lua lease, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="security" data-node-sublabel="Auth MCP, SAG &amp; Lua lease" data-node-tag="SAG Deny-Wins" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)">
+          <title>MCP &amp; Safety Gateway · Auth MCP, SAG &amp; Lua lease · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · SAG Deny-Wins</title>
           <rect x="784" y="255" width="174" height="66" rx="8" class="c-mask"/>
           <rect x="784" y="255" width="174" height="66" rx="8" class="c-security" data-animate="node" style="--step: 10; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(790 261) scale(0.6875)">
@@ -1314,18 +1314,18 @@ opened. The complete license is preserved in
         <text x="871" y="313" class="t-security" font-size="7" text-anchor="middle">SAG Deny-Wins</text>
         </g>
 
-<a class="archify-drilldown-link" data-archify-drilldown="1" href="data-integration.html" aria-label="Knowledge &amp; Archives">
-                <g id="node-knowledge_store" data-node-id="knowledge_store" data-node-label="Knowledge &amp; Archives" tabindex="0" role="button" aria-label="Focus Knowledge &amp; Archives, Qdrant runbooks &amp; WORM, Aegis Platform Boundary › Internal Core &amp; Data Network" aria-pressed="false" data-node-kind="database" data-node-sublabel="Qdrant runbooks &amp; WORM" data-node-tag="Vectors + WORM" data-node-context="Aegis Platform Boundary › Internal Core &amp; Data Network" data-node-drilldowns="[{&quot;href&quot;:&quot;data-integration.html&quot;,&quot;label&quot;:&quot;Knowledge &amp; Archives&quot;}]">
-          <title>Knowledge &amp; Archives · Qdrant runbooks &amp; WORM · Aegis Platform Boundary › Internal Core &amp; Data Network · Vectors + WORM</title>
+<a class="archify-drilldown-link" data-archify-drilldown="1" href="data-integration.html" aria-label="Durable Stores &amp; RAG">
+                <g id="node-knowledge_store" data-node-id="knowledge_store" data-node-label="Durable Stores &amp; RAG" tabindex="0" role="button" aria-label="Focus Durable Stores &amp; RAG, Postgres, Qdrant &amp; WORM, Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" aria-pressed="false" data-node-kind="database" data-node-sublabel="Postgres, Qdrant &amp; WORM" data-node-tag="PG + Vector + WORM" data-node-context="Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal)" data-node-drilldowns="[{&quot;href&quot;:&quot;data-integration.html&quot;,&quot;label&quot;:&quot;Durable Stores &amp; RAG&quot;}]">
+          <title>Durable Stores &amp; RAG · Postgres, Qdrant &amp; WORM · Aegis Platform Boundary (aegis-edge) › Internal Core &amp; Data Network (aegis-internal) · PG + Vector + WORM</title>
           <rect x="784" y="415" width="174" height="66" rx="8" class="c-mask"/>
           <rect x="784" y="415" width="174" height="66" rx="8" class="c-database" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-8;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(790 421) scale(0.6875)">
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
-          <text data-node-label="" x="871" y="446" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Knowledge &amp; Archives</text>
-        <text x="871" y="462" class="t-muted" font-size="9" text-anchor="middle">Qdrant runbooks &amp; WORM</text>
-        <text x="871" y="473" class="t-database" font-size="7" text-anchor="middle">Vectors + WORM</text>
+          <text data-node-label="" x="871" y="446" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Durable Stores &amp; RAG</text>
+        <text x="871" y="462" class="t-muted" font-size="9" text-anchor="middle">Postgres, Qdrant &amp; WORM</text>
+        <text x="871" y="473" class="t-database" font-size="7" text-anchor="middle">PG + Vector + WORM</text>
           <g class="archify-drilldown-mark" transform="translate(947 470)" aria-hidden="true">
           <circle r="6" class="archify-drilldown-mark-disc"/>
           <path d="M-1.8 -1.6 L2.4 0 L-1.8 1.6" fill="none" class="archify-drilldown-mark-arrow"/>
@@ -1437,14 +1437,14 @@ opened. The complete license is preserved in
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->
-        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="Aegis Platform Boundary">
-          <rect data-graph-role="structural-frame-label-mask" x="234" y="70" width="134.2" height="16" rx="3" class="c-mask"/>
-          <text data-boundary-label="" x="238" y="83" class="t-cloud" font-size="9" font-weight="600">Aegis Platform Boundary</text>
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="Aegis Platform Boundary (aegis-edge)">
+          <rect data-graph-role="structural-frame-label-mask" x="234" y="70" width="204.4" height="16" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="238" y="83" class="t-cloud" font-size="9" font-weight="600">Aegis Platform Boundary (aegis-edge)</text>
         </g>
 
-        <g data-graph-role="structural-frame-label" data-composition-frame-id="1" data-composition-frame-kind="security-group" data-composition-frame-label="Internal Core &amp; Data Network">
-          <rect data-graph-role="structural-frame-label-mask" x="606" y="70" width="161.2" height="16" rx="3" class="c-mask"/>
-          <text data-boundary-label="" x="610" y="83" class="t-security" font-size="9" font-weight="600">Internal Core &amp; Data Network</text>
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="1" data-composition-frame-kind="security-group" data-composition-frame-label="Internal Core &amp; Data Network (aegis-internal)">
+          <rect data-graph-role="structural-frame-label-mask" x="606" y="70" width="253" height="16" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="610" y="83" class="t-security" font-size="9" font-weight="600">Internal Core &amp; Data Network (aegis-internal)</text>
         </g>
 
         <!-- Legend -->
